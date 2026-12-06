@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace JvcAutoCalPatcher
+namespace JvcAutoCalBettererPatch
 {
     public sealed class DownloadProgressInfo
     {
@@ -62,7 +62,7 @@ namespace JvcAutoCalPatcher
             {
                 using (var http = new HttpClient())
                 {
-                    http.DefaultRequestHeaders.UserAgent.ParseAdd("JvcAutoCalPatcher/1.0");
+                    http.DefaultRequestHeaders.UserAgent.ParseAdd("JvcAutoCalBettererPatch/1.0");
                     http.Timeout = TimeSpan.FromMinutes(5);
 
                     progress?.Report(new DownloadProgressInfo { Status = "Checking latest ArgyllCMS release on argyllcms.com...", Percent = 5 });
@@ -86,7 +86,7 @@ namespace JvcAutoCalPatcher
                     }
 
                     var zipFileName = Path.GetFileName(new Uri(zipUrl).LocalPath);
-                    tempZip = Path.Combine(Path.GetTempPath(), "JvcAutoCalPatcher_" + Guid.NewGuid().ToString("N") + "_" + zipFileName);
+                    tempZip = Path.Combine(Path.GetTempPath(), "JvcAutoCalBettererPatch_" + Guid.NewGuid().ToString("N") + "_" + zipFileName);
 
                     progress?.Report(new DownloadProgressInfo { Status = $"Downloading {zipFileName}...", Percent = 10 });
 

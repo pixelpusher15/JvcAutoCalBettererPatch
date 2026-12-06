@@ -344,7 +344,7 @@ namespace ArgyllSensorBridge
             var spotread = _initialConfig.ResolveSpotreadPath();
             if (!File.Exists(spotread))
             {
-                _lblStatus.Text = "Warning: spotread.exe not found at " + spotread + ". Re-run JvcAutoCalPatcher to install ArgyllCMS.";
+                _lblStatus.Text = "Warning: spotread.exe not found at " + spotread + ". Re-run JVC AutoCal Betterer Patch to install ArgyllCMS.";
                 _lblStatus.ForeColor = Color.Firebrick;
                 return;
             }
@@ -481,7 +481,7 @@ namespace ArgyllSensorBridge
             var spotread = cfg.ResolveSpotreadPath();
             if (!File.Exists(spotread))
             {
-                MessageBox.Show(this, "ArgyllCMS spotread.exe was not found at:\n" + spotread + "\n\nPlease re-run JvcAutoCalPatcher to download ArgyllCMS.", "ArgyllCMS Missing", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, "ArgyllCMS spotread.exe was not found at:\n" + spotread + "\n\nPlease re-run JVC AutoCal Betterer Patch to download ArgyllCMS.", "ArgyllCMS Missing", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             var corr = cfg.ResolveCorrectionPath();

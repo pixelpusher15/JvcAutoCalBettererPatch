@@ -7,7 +7,7 @@ using ArgyllSensorBridge;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
-namespace JvcAutoCalPatcher
+namespace JvcAutoCalBettererPatch
 {
     public sealed class PatchOptions
     {

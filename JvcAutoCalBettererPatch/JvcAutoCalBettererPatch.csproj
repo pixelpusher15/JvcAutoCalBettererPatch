@@ -7,8 +7,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
-    <AssemblyName>JvcAutoCalPatcher</AssemblyName>
-    <RootNamespace>JvcAutoCalPatcher</RootNamespace>
+    <AssemblyName>JvcAutoCalBettererPatch</AssemblyName>
+    <RootNamespace>JvcAutoCalBettererPatch</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Deterministic>true</Deterministic>
     <Version>1.0.0</Version>

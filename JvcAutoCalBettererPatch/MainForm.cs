@@ -7,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace JvcAutoCalPatcher
+namespace JvcAutoCalBettererPatch
 {
     public sealed class MainForm : Form
     {
@@ -30,7 +30,7 @@ namespace JvcAutoCalPatcher
 
         public MainForm(string initialDir = null)
         {
-            Text = "JVC AutoCal 14 v2.0 Patcher — NZ500/NZ700 10% Windows + ArgyllCMS";
+            Text = "JVC AutoCal Betterer Patch — NZ500/NZ700 10% Windows + ArgyllCMS";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(700, 560);
             ClientSize = new Size(720, 580);
@@ -66,7 +66,7 @@ namespace JvcAutoCalPatcher
             };
             headerPanel.Controls.Add(new Label
             {
-                Text = "JVC AutoCal 14 v2.0 Community Patcher",
+                Text = "JVC AutoCal Betterer Patch",
                 ForeColor = Color.White,
                 Font = new Font("Segoe UI Semibold", 12.5f, FontStyle.Bold),
                 AutoSize = true,
@@ -494,7 +494,7 @@ namespace JvcAutoCalPatcher
                 return true;
 
             var ask = MessageBox.Show(this,
-                "Modifying files in:\n" + dir + "\nrequires Administrator privileges.\n\nRelaunch JvcAutoCalPatcher as Administrator?",
+                "Modifying files in:\n" + dir + "\nrequires Administrator privileges.\n\nRelaunch JVC AutoCal Betterer Patch as Administrator?",
                 "Administrator Privileges Required",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);

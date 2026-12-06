@@ -47,7 +47,7 @@ namespace ArgyllSensorBridge
         /// <summary>Measurement timeout in milliseconds (dark patches can take 10-25s)</summary>
         public int TimeoutMs { get; set; } = 30000;
 
-        /// <summary>Write diagnostic logs to %LocalAppData%\JvcAutoCalPatcher\argyll_bridge.log</summary>
+        /// <summary>Write diagnostic logs to %LocalAppData%\JvcAutoCalBettererPatch\argyll_bridge.log</summary>
         public bool EnableLog { get; set; } = true;
 
         public const string ConfigFileName = "argyll_config.json";
@@ -64,7 +64,7 @@ namespace ArgyllSensorBridge
         {
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "JvcAutoCalPatcher");
+                "JvcAutoCalBettererPatch");
         }
 
         public static string GetUserConfigPath()
