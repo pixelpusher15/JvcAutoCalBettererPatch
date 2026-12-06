@@ -39,8 +39,10 @@ namespace ArgyllSensorBridge
     /// </summary>
     public sealed class SpotreadSession : IDisposable
     {
+        // spotread always prints "Result is XYZ: %f %f %f, <Lab|Yxy|LCh|Yuv>: ...". Requiring the comma after
+        // the third number means a line still arriving from the pipe can never match with a cut-off Z value.
         private static readonly Regex XyzRegex = new Regex(
-            @"Result\s+is\s+XYZ:\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s+([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s+([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)",
+            @"Result\s+is\s+XYZ:\s*([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s+([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s+([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*,",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private static readonly Regex PortRegex = new Regex(
@@ -299,6 +301,23 @@ namespace ArgyllSensorBridge
                             continue;
                         }
 
+                        // Misread / comms failure / user abort: spotread waits at "any other key to retry".
+                        // Answer it so spotread goes back to its ready prompt, then fail this reading quickly;
+                        // AutoCal's getValue() already retries up to 3 times.
+                        if (IsRetryPrompt(text))
+                        {
+                            LastError = "Instrument reported a failed reading:\n" + text.Trim();
+                            Log("WARN: " + LastError);
+                            ClearBuffer();
+                            SendLine("");
+                            if (WaitForPromptTail(5000))
+                            {
+                                _needsResync = false;
+                                completedCleanly = true;
+                            }
+                            return false;
+                        }
+
                         // Fast-fail on non-fatal misread where spotread returns directly to ready prompt without Result is XYZ
                         if (IsReadyPrompt(text))
                         {
@@ -369,6 +388,13 @@ namespace ArgyllSensorBridge
                     // Leave calibration prompt intact for TakeReading's prompt handler
                     _needsResync = false;
                     return true;
+                }
+                if (IsRetryPrompt(text))
+                {
+                    // The interrupted reading failed; answer the retry prompt to get back to the ready prompt
+                    ClearBuffer();
+                    SendLine("");
+                    continue;
                 }
                 if (_exited || proc.HasExited)
                     break;
@@ -448,10 +474,20 @@ namespace ArgyllSensorBridge
                 || text.IndexOf("any other key to measure", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>
+        /// spotread's prompt after a misread, a communication failure or a user abort
+        /// ("Hit Esc or Q to give up, any other key to retry:"). Any key other than Esc/Q goes back to the ready prompt.
+        /// </summary>
+        private static bool IsRetryPrompt(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return text.IndexOf("any other key to retry", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static bool IsCalibrationPrompt(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
-            if (IsReadyPrompt(text)) return false;
+            if (IsReadyPrompt(text) || IsRetryPrompt(text)) return false;
 
             bool hasCalWord =
                 text.IndexOf("calibrat", StringComparison.OrdinalIgnoreCase) >= 0 ||

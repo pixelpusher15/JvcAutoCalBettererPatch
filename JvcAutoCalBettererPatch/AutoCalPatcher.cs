@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using ArgyllSensorBridge;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
@@ -30,6 +31,10 @@ namespace JvcAutoCalBettererPatch
         public const string SensorDllName = "Sensor_Library.dll";
         public const string BridgeDllName = "ArgyllSensorBridge.dll";
         public const string DefaultInstallDir = @"C:\Program Files (x86)\JVCKENWOOD\Projector Calibration Software 14 v2.0";
+
+        // SHA-256 of the official, unmodified AutoCal 14 v2.0 files every patch below was written and checked against.
+        private const string PristineExeSha256 = "5960209bbe2c4aebe8e5beb1ad3950052395babf7d9b42a13b7b91029b274f74";
+        private const string PristineSensorSha256 = "32979f446f964ebbee1acba37840dd6902bb4d921daa762ef2ca4a71ba145ab8";
 
         public static bool HasBackups(string dir)
         {
@@ -73,6 +78,14 @@ namespace JvcAutoCalBettererPatch
 
                 if (!Directory.Exists(dir))
                     throw new DirectoryNotFoundException("AutoCal directory not found: " + dir);
+
+                // Check every pair before copying anything, so a stale backup never half-restores.
+                foreach (var (name, sha) in new[] { (ExeName, PristineExeSha256), (SensorDllName, PristineSensorSha256) })
+                {
+                    var target = Path.Combine(dir, name);
+                    if (File.Exists(target + ".orig"))
+                        CheckTargetAndBackup(target, target + ".orig", sha, name);
+                }
 
                 bool restoredAny = false;
                 foreach (var name in new[] { ExeName, SensorDllName })
@@ -120,11 +133,10 @@ namespace JvcAutoCalBettererPatch
                 var exeOrig = exePath + ".orig";
                 var sensorOrig = sensorPath + ".orig";
 
-                // 1. Validate pristine binaries BEFORE creating .orig so we never poison .orig with an already-patched file
-                if (!File.Exists(exeOrig))
-                    ValidatePristineExe(exePath);
-                if (!File.Exists(sensorOrig))
-                    ValidatePristineSensorDll(sensorPath);
+                // 1. Check the exact v2.0 files BEFORE creating .orig, so .orig is never an already-patched
+                //    file and an old .orig never overwrites a newer AutoCal.
+                CheckTargetAndBackup(exePath, exeOrig, PristineExeSha256, ExeName);
+                CheckTargetAndBackup(sensorPath, sensorOrig, PristineSensorSha256, SensorDllName);
 
                 // 2. Ensure pristine backups exist (never overwrite existing .orig)
                 if (!File.Exists(exeOrig))
@@ -203,41 +215,59 @@ namespace JvcAutoCalBettererPatch
             return report;
         }
 
-        private static void ValidatePristineExe(string exePath)
+        /// <summary>
+        /// Refuses to go on unless the backup (if any) is the exact official v2.0 file, and the installed
+        /// file is either that same file or our own patch of it. Our patches keep the module MVID, so a
+        /// matching MVID means "built from this exact JVC build"; a reinstalled or updated AutoCal has a
+        /// different one, and we must not overwrite it with the old v2.0 backup.
+        /// </summary>
+        private static void CheckTargetAndBackup(string target, string backup, string expectedSha256, string name)
         {
-            using (var mod = ModuleDefMD.Load(File.ReadAllBytes(exePath)))
+            if (File.Exists(backup))
             {
-                if (mod.GetAssemblyRefs().Any(r => string.Equals(r.Name, "ArgyllSensorBridge", StringComparison.OrdinalIgnoreCase)))
+                if (!HasSha256(backup, expectedSha256))
                     throw new InvalidOperationException(
-                        ExeName + " appears to already be patched, and no .orig backup exists. Please reinstall official AutoCal 14 v2.0 first.");
+                        name + ".orig is not the official AutoCal 14 v2.0 file this patch was built for. " +
+                        "Reinstall AutoCal 14 v2.0, delete the .orig files, and patch again.");
 
-                var appControl = mod.Find("AppCtrl.AppControl", isReflectionName: false);
-                var setMask = appControl?.Methods.FirstOrDefault(m => m.Name == "setTestPatternMask");
-                if (setMask == null || !setMask.HasBody)
-                    throw new InvalidOperationException(
-                        ExeName + " does not look like JVC AutoCal 14 v2.0 (missing AppControl.setTestPatternMask).");
+                if (!File.Exists(target) || HasSha256(target, expectedSha256))
+                    return;
 
-                int scorpioRefs = setMask.Body.Instructions.Count(ins =>
-                    ins.OpCode == OpCodes.Ldsfld && ins.Operand is IField f &&
-                    (f.Name == "b_scorpio_H_flag" || f.Name == "b_scorpio_L_flag"));
-                if (scorpioRefs < 2)
+                var targetMvid = ReadMvid(target);
+                if (targetMvid == null || targetMvid != ReadMvid(backup))
                     throw new InvalidOperationException(
-                        ExeName + " appears to already be modified (missing Scorpio guards in setTestPatternMask), and no .orig backup exists.");
+                        name + " has changed since it was backed up (was AutoCal updated or reinstalled?). " +
+                        "Nothing was changed: the old v2.0 backup will not be copied over it. " +
+                        "This patch supports only AutoCal 14 v2.0.");
+                return;
+            }
+
+            if (!HasSha256(target, expectedSha256))
+                throw new InvalidOperationException(
+                    name + " is not the official, unmodified AutoCal 14 v2.0 file, and there is no .orig backup. " +
+                    "This patch supports only that exact version: reinstall AutoCal 14 v2.0 first.");
+        }
+
+        private static bool HasSha256(string path, string expected)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = File.OpenRead(path))
+            {
+                var actual = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+                return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
             }
         }
 
-        private static void ValidatePristineSensorDll(string sensorPath)
+        private static Guid? ReadMvid(string path)
         {
-            using (var mod = ModuleDefMD.Load(File.ReadAllBytes(sensorPath)))
+            try
             {
-                if (mod.GetAssemblyRefs().Any(r => string.Equals(r.Name, "ArgyllSensorBridge", StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidOperationException(
-                        SensorDllName + " appears to already be patched, and no .orig backup exists. Please reinstall official AutoCal 14 v2.0 first.");
-
-                var sensorLib = mod.Find("Sensor_Library.SensorLib", isReflectionName: false);
-                if (sensorLib == null)
-                    throw new InvalidOperationException(
-                        SensorDllName + " does not contain expected Sensor_Library.SensorLib type.");
+                using (var mod = ModuleDefMD.Load(File.ReadAllBytes(path)))
+                    return mod.Mvid;
+            }
+            catch
+            {
+                return null;
             }
         }
 
