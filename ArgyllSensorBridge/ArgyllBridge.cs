@@ -1,0 +1,431 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Reflection;
+using System.Resources;
+using System.Windows.Forms;
+
+namespace ArgyllSensorBridge
+{
+    /// <summary>
+    /// Static entry points invoked by patched JVC AutoCal (SelectItem + Sensor_Library.SensorLib).
+    /// </summary>
+    public static class ArgyllBridge
+    {
+        private static readonly object Sync = new object();
+        private static volatile SpotreadSession _session;
+        private static SpotreadReading _lastReading;
+        private static bool _hasPendingReading;
+        private static ArgyllConfig _activeConfig;
+
+        static ArgyllBridge()
+        {
+            // Ensure spotread.exe is never orphaned locking the USB meter if AutoCal exits abnormally
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => CloseDevice();
+        }
+
+        /// <summary>
+        /// Called from patched AppCtrl.SelectItem..ctor.
+        /// Shifts JVC's Spyder tile slightly left and adds a dedicated, visible "ArgyllCMS" sensor button
+        /// right next to it so users can pick any ArgyllCMS-supported meter (i1Display Pro, Calibrite,
+        /// ColorMunki, i1Pro2/3, SpyderX/X2, etc.) without touching JVC's native Spyder flow.
+        /// </summary>
+        public static void AttachArgyllButton(Form selectItemForm)
+        {
+            if (selectItemForm == null) return;
+
+            try
+            {
+                ShiftControl(selectItemForm, "icon6PRO", -120);
+                ShiftControl(selectItemForm, "icon6PRO_name", -120);
+                ShiftControl(selectItemForm, "icon6PRO_ref", -120);
+
+                const int tileX = 485;
+                const int tileY = 321;
+                const int tileSize = 80;
+
+                var lblName = new Label
+                {
+                    Name = "argyll_name",
+                    Text = "ArgyllCMS",
+                    ForeColor = Color.White,
+                    BackColor = Color.Transparent,
+                    Font = new Font("Arial", 12f, FontStyle.Bold),
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Size = new Size(190, 25),
+                    Location = new Point(tileX - 55, tileY - 31)
+                };
+
+                var lblSub = new Label
+                {
+                    Name = "argyll_sub",
+                    Text = "i1Display Pro / Calibrite\ni1Pro / Any Argyll Meter",
+                    ForeColor = Color.FromArgb(185, 200, 220),
+                    BackColor = Color.Transparent,
+                    Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
+                    TextAlign = ContentAlignment.TopCenter,
+                    Size = new Size(190, 38),
+                    Location = new Point(tileX - 55, tileY + tileSize + 8)
+                };
+
+                var imgNormal = CreateArgyllTileBitmap(tileSize, hovered: false);
+                var imgHover = CreateArgyllTileBitmap(tileSize, hovered: true);
+
+                var btnTile = new PictureBox
+                {
+                    Name = "argyll_icon",
+                    Size = new Size(tileSize, tileSize),
+                    Location = new Point(tileX, tileY),
+                    BackColor = Color.Transparent,
+                    Image = imgNormal,
+                    SizeMode = PictureBoxSizeMode.Normal,
+                    Cursor = Cursors.Hand
+                };
+
+                btnTile.MouseEnter += (s, e) => btnTile.Image = imgHover;
+                btnTile.MouseLeave += (s, e) => btnTile.Image = imgNormal;
+                btnTile.MouseUp += (s, e) => OnArgyllTileClicked(selectItemForm, btnTile);
+                lblName.Cursor = Cursors.Hand;
+                lblName.Click += (s, e) => OnArgyllTileClicked(selectItemForm, btnTile);
+                lblSub.Cursor = Cursors.Hand;
+                lblSub.Click += (s, e) => OnArgyllTileClicked(selectItemForm, btnTile);
+
+                // Properly dispose GDI bitmaps when SelectItem closes
+                selectItemForm.Disposed += (s, e) =>
+                {
+                    try { imgNormal.Dispose(); } catch { }
+                    try { imgHover.Dispose(); } catch { }
+                };
+
+                selectItemForm.Controls.Add(lblName);
+                selectItemForm.Controls.Add(btnTile);
+                selectItemForm.Controls.Add(lblSub);
+                lblName.BringToFront();
+                btnTile.BringToFront();
+                lblSub.BringToFront();
+            }
+            catch
+            {
+                // Never crash SelectItem form construction
+            }
+        }
+
+        private static void OnArgyllTileClicked(Form selectItemForm, Control tileControl)
+        {
+            var selType = selectItemForm.GetType();
+            var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+            var clickFlagField = selType.GetField("click_flag", flags);
+            if (clickFlagField != null && clickFlagField.GetValue(selectItemForm) is bool busy && busy)
+                return;
+
+            var asm = selType.Assembly;
+            var progType = asm.GetType("AppCtrl.Program");
+            var mainCtrl = progType?.GetField("mainCtrl", flags)?.GetValue(null);
+            if (mainCtrl == null) return;
+            var acType = mainCtrl.GetType();
+
+            // Close any previously connected sensor session BEFORE opening ArgyllSettingsDialog
+            // so "Refresh Meters" and "Test Reading" never collide with an open spotread.exe from a previous run!
+            try
+            {
+                if (acType.GetMethod("get_OkConnectSensor", flags)?.Invoke(mainCtrl, null) is bool connected && connected)
+                    acType.GetMethod("shutDownSensor", flags)?.Invoke(mainCtrl, null);
+                else
+                    CloseDevice();
+            }
+            catch
+            {
+                CloseDevice();
+            }
+
+            // Prompt user for ArgyllCMS meter, mode, .ccss/.ccmx, observer, etc.
+            if (!PromptSettings(selectItemForm))
+                return;
+
+            if (clickFlagField != null) clickFlagField.SetValue(selectItemForm, true);
+            tileControl.Cursor = Cursors.WaitCursor;
+
+            try
+            {
+                // Connect using AutoCal's SensorType.I1PRO (3) slot — supports Gamma, Color, Log,
+                // ReferenceMeterEmulating, and standard cd/m² luminance values.
+                var sensorTypeField = acType.GetField("sensor_type", flags);
+                if (sensorTypeField != null)
+                {
+                    var enumVal = Enum.ToObject(sensorTypeField.FieldType, 3); // SensorType.I1PRO
+                    sensorTypeField.SetValue(mainCtrl, enumVal);
+                }
+
+                acType.GetMethod("initSensor", flags)?.Invoke(mainCtrl, null);
+
+                bool okConnect = acType.GetMethod("get_OkConnectSensor", flags)?.Invoke(mainCtrl, null) is bool ok && ok;
+                if (okConnect)
+                {
+                    // Route to the right next form for ALL focusForm values:
+                    //   1 = SetItem (Calibration), 4 = envStep (Environment), 8 = ReferenceMeterEmulating
+                    int focusForm = Convert.ToInt32(acType.GetField("focusForm", flags)?.GetValue(mainCtrl) ?? 1);
+                    string nextTypeName = focusForm == 4 ? "AppCtrl.envStep"
+                                        : focusForm == 8 ? "AppCtrl.ReferenceMeterEmulating"
+                                        : "AppCtrl.SetItem";
+
+                    var nextType = asm.GetType(nextTypeName);
+                    if (nextType != null && Activator.CreateInstance(nextType) is Form nextForm)
+                    {
+                        nextForm.ShowInTaskbar = true;
+                        nextForm.Left = selectItemForm.Left;
+                        nextForm.Top = selectItemForm.Top;
+                        nextForm.Visible = true;
+
+                        selectItemForm.Visible = false;
+                        selectItemForm.ShowInTaskbar = false;
+                        selectItemForm.Close();
+                        return;
+                    }
+                }
+
+                // Connection failed — show AutoCal's warning banner and re-enable clicks
+                ShowSelectItemWarning(selectItemForm, selType, mainCtrl, acType, flags);
+                if (clickFlagField != null) clickFlagField.SetValue(selectItemForm, false);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(selectItemForm, "Error starting ArgyllCMS workflow:\n" + ex.Message,
+                    "ArgyllCMS Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (clickFlagField != null) clickFlagField.SetValue(selectItemForm, false);
+            }
+            finally
+            {
+                if (!tileControl.IsDisposed)
+                    tileControl.Cursor = Cursors.Hand;
+            }
+        }
+
+        private static void ShowSelectItemWarning(Form selectItemForm, Type selType, object mainCtrl, Type acType, BindingFlags flags)
+        {
+            try
+            {
+                var warnCtrl = selType.GetField("warning_help", flags)?.GetValue(selectItemForm) as Control;
+                var rm = acType.GetField("rm", flags)?.GetValue(mainCtrl) as ResourceManager;
+                if (warnCtrl != null)
+                {
+                    warnCtrl.Text = rm?.GetString("str_warning4") ?? "Failed to connect to ArgyllCMS meter.";
+                    warnCtrl.Visible = true;
+                }
+                var helpIcon = selType.GetField("help_icon", flags)?.GetValue(selectItemForm) as Control;
+                if (helpIcon != null) helpIcon.Visible = true;
+            }
+            catch { }
+        }
+
+        private static void ShiftControl(Form form, string fieldName, int dx)
+        {
+            var fld = form.GetType().GetField(fieldName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (fld?.GetValue(form) is Control ctrl)
+            {
+                ctrl.Left += dx;
+            }
+        }
+
+        private static Bitmap CreateArgyllTileBitmap(int size, bool hovered)
+        {
+            var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                var rect = new Rectangle(2, 2, size - 5, size - 5);
+                using (var path = CreateRoundedRect(rect, 14))
+                using (var bgBrush = new LinearGradientBrush(
+                    rect,
+                    hovered ? Color.FromArgb(48, 128, 224) : Color.FromArgb(36, 56, 86),
+                    hovered ? Color.FromArgb(28, 86, 172) : Color.FromArgb(24, 34, 52),
+                    LinearGradientMode.Vertical))
+                using (var borderPen = new Pen(hovered ? Color.FromArgb(140, 200, 255) : Color.FromArgb(95, 130, 175), 1.8f))
+                {
+                    g.FillPath(bgBrush, path);
+                    g.DrawPath(borderPen, path);
+                }
+
+                int cx = size / 2;
+                int cy = size / 2 - 7;
+                int r = 13;
+                using (var bR = new SolidBrush(Color.FromArgb(215, 235, 78, 78)))
+                using (var bG = new SolidBrush(Color.FromArgb(215, 72, 205, 112)))
+                using (var bB = new SolidBrush(Color.FromArgb(215, 76, 148, 245)))
+                {
+                    g.FillEllipse(bR, cx - r, cy - r - 5, r * 2, r * 2);
+                    g.FillEllipse(bG, cx - r - 7, cy - r + 6, r * 2, r * 2);
+                    g.FillEllipse(bB, cx - r + 7, cy - r + 6, r * 2, r * 2);
+                }
+
+                using (var font = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+                using (var textBrush = new SolidBrush(Color.White))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    g.DrawString("ARGYLL", font, textBrush, new RectangleF(4, size - 23, size - 8, 18), sf);
+                }
+            }
+            return bmp;
+        }
+
+        private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
+        {
+            int d = radius * 2;
+            var path = new GraphicsPath();
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static bool PromptSettings(IWin32Window owner)
+        {
+            var current = ArgyllConfig.Load();
+            current.Enabled = true;
+            using (var dlg = new ArgyllSettingsDialog(current))
+            {
+                var dr = owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+                if (dr != DialogResult.OK || dlg.ResultConfig == null)
+                    return false;
+
+                lock (Sync)
+                {
+                    _activeConfig = dlg.ResultConfig;
+                }
+                return true;
+            }
+        }
+
+        public static bool IsActive()
+        {
+            try
+            {
+                lock (Sync)
+                {
+                    if (_activeConfig != null)
+                        return _activeConfig.Enabled;
+                }
+                var cfg = ArgyllConfig.Load();
+                return cfg != null && cfg.Enabled;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static int OpenDevice()
+        {
+            // Force-stop any lingering session before acquiring lock so UI never stalls
+            _session?.ForceStop();
+
+            lock (Sync)
+            {
+                CloseInternal();
+                var cfg = _activeConfig ?? ArgyllConfig.Load();
+                if (cfg == null || !cfg.Enabled)
+                    return -1;
+
+                var session = new SpotreadSession(cfg);
+                if (!session.Start())
+                {
+                    var err = session.LastError;
+                    session.Dispose();
+                    MessageBox.Show(
+                        "ArgyllCMS failed to connect to the meter:\n\n" + err,
+                        "ArgyllCMS Connection Error",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                    return -1;
+                }
+
+                _session = session;
+                _lastReading = null;
+                _hasPendingReading = false;
+                return 0;
+            }
+        }
+
+        public static int CloseDevice()
+        {
+            // Immediately interrupt any in-flight reading BEFORE waiting on Sync,
+            // so SetItem.Back_MouseUp (UI thread) never freezes for 30s waiting on sensorThread!
+            _session?.ForceStop();
+
+            lock (Sync)
+            {
+                CloseInternal();
+                return 0;
+            }
+        }
+
+        public static int DoMeasurement(ref int time)
+        {
+            lock (Sync)
+            {
+                var session = _session;
+                if (session == null)
+                    return -1;
+
+                if (!session.TakeReading(out var reading))
+                {
+                    _hasPendingReading = false;
+                    return -1;
+                }
+
+                _lastReading = reading;
+                _hasPendingReading = true;
+                time = 0;
+                return 0;
+            }
+        }
+
+        public static int GetMeasData(out double x, out double y, out double z)
+        {
+            lock (Sync)
+            {
+                if (!_hasPendingReading)
+                {
+                    var session = _session;
+                    if (session == null || !session.TakeReading(out _lastReading))
+                    {
+                        x = -1;
+                        y = -1;
+                        z = -1;
+                        return -1;
+                    }
+                }
+
+                _hasPendingReading = false;
+                x = _lastReading.X;
+                y = _lastReading.Y;
+                z = _lastReading.Z;
+                return 0;
+            }
+        }
+
+        public static int SetLed(bool on) => 0;
+
+        public static int GetSerialNo(ref uint[] serialNo)
+        {
+            serialNo = new uint[] { 1, 0, 0, 0 };
+            return 0;
+        }
+
+        private static void CloseInternal()
+        {
+            var s = _session;
+            _session = null;
+            if (s != null)
+            {
+                try { s.Dispose(); } catch { }
+            }
+            _lastReading = null;
+            _hasPendingReading = false;
+        }
+    }
+}

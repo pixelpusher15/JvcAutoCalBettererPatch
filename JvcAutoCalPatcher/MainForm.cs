@@ -1,0 +1,570 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Security.Principal;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace JvcAutoCalPatcher
+{
+    public sealed class MainForm : Form
+    {
+        private TextBox _txtAutoCalDir;
+        private Button _btnBrowseDir;
+        private Label _lblDirStatus;
+
+        private CheckBox _chkScorpioWindows;
+        private CheckBox _chkUnlockAllModes;
+        private CheckBox _chkEnableArgyll;
+        private Label _lblArgyllStatus;
+        private Button _btnUpdateArgyll;
+
+        private Button _btnApplyPatch;
+        private Button _btnRestore;
+        private ProgressBar _progress;
+        private TextBox _txtLog;
+
+        private bool _busy;
+
+        public MainForm(string initialDir = null)
+        {
+            Text = "JVC AutoCal 14 v2.0 Patcher — NZ500/NZ700 10% Windows + ArgyllCMS";
+            StartPosition = FormStartPosition.CenterScreen;
+            MinimumSize = new Size(700, 560);
+            ClientSize = new Size(720, 580);
+            Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            BackColor = Color.FromArgb(246, 248, 250);
+
+            BuildUi();
+            PopulateDefaults(initialDir);
+        }
+
+        private void BuildUi()
+        {
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 5,
+                Padding = new Padding(14, 12, 14, 12)
+            };
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Header
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // AutoCal dir
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Patches
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Actions + progress
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // Log
+
+            // Header banner
+            var headerPanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Height = 56,
+                BackColor = Color.FromArgb(24, 34, 52),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            headerPanel.Controls.Add(new Label
+            {
+                Text = "JVC AutoCal 14 v2.0 Community Patcher",
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI Semibold", 12.5f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(12, 7)
+            });
+            headerPanel.Controls.Add(new Label
+            {
+                Text = "One-time setup for NZ500/NZ700 10%–50% windows and in-AutoCal ArgyllCMS meter workflow",
+                ForeColor = Color.FromArgb(190, 206, 228),
+                Font = new Font("Segoe UI", 8.5f),
+                AutoSize = true,
+                Location = new Point(13, 31)
+            });
+            root.Controls.Add(headerPanel, 0, 0);
+
+            // Section 1: AutoCal Install Directory
+            var grpDir = new GroupBox
+            {
+                Text = "1. JVC Projector Calibration Software 14 v2.0 Folder",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                Padding = new Padding(10, 6, 10, 8),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            var dirLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 2,
+                AutoSize = true
+            };
+            dirLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            dirLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            _txtAutoCalDir = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 6, 2) };
+            _txtAutoCalDir.TextChanged += (s, e) => RefreshDirStatus();
+            _btnBrowseDir = new Button { Text = "Browse...", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
+            _btnBrowseDir.Click += BtnBrowseDir_Click;
+
+            _lblDirStatus = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 0), ForeColor = Color.DimGray };
+
+            dirLayout.Controls.Add(_txtAutoCalDir, 0, 0);
+            dirLayout.Controls.Add(_btnBrowseDir, 1, 0);
+            dirLayout.Controls.Add(_lblDirStatus, 0, 1);
+            dirLayout.SetColumnSpan(_lblDirStatus, 2);
+            grpDir.Controls.Add(dirLayout);
+            root.Controls.Add(grpDir, 0, 1);
+
+            // Section 2: Patches to Install
+            var grpPatches = new GroupBox
+            {
+                Text = "2. Features to Patch into AutoCal 14 v2.0",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                Padding = new Padding(10, 8, 10, 10),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            var patchLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 5,
+                AutoSize = true
+            };
+            patchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            patchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            _chkScorpioWindows = new CheckBox
+            {
+                Text = "Enable 10%–50% test pattern windows on NZ500 & NZ700 (unlocks DD mask registers 304–311)",
+                Checked = true,
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
+                Margin = new Padding(2, 2, 2, 2)
+            };
+            _chkScorpioWindows.CheckedChanged += (s, e) => _chkUnlockAllModes.Enabled = _chkScorpioWindows.Checked;
+
+            _chkUnlockAllModes = new CheckBox
+            {
+                Text = "Show 10%–100% window size selector in ALL modes (Gamma, Color, Gamma+Color, Log — defaults to 10%)",
+                Checked = true,
+                AutoSize = true,
+                Margin = new Padding(22, 2, 2, 10)
+            };
+
+            _chkEnableArgyll = new CheckBox
+            {
+                Text = "Enable ArgyllCMS meter workflow inside AutoCal (prompts for meter, mode & .ccss/.ccmx on sensor select)",
+                Checked = true,
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
+                Margin = new Padding(2, 2, 2, 4)
+            };
+            _chkEnableArgyll.CheckedChanged += (s, e) => _btnUpdateArgyll.Enabled = _chkEnableArgyll.Checked;
+
+            _lblArgyllStatus = new Label
+            {
+                AutoSize = true,
+                ForeColor = Color.FromArgb(40, 90, 160),
+                Margin = new Padding(22, 4, 8, 4),
+                Anchor = AnchorStyles.Left
+            };
+
+            _btnUpdateArgyll = new Button
+            {
+                Text = "Update ArgyllCMS",
+                AutoSize = true,
+                Padding = new Padding(8, 2, 8, 2),
+                Anchor = AnchorStyles.Right
+            };
+            _btnUpdateArgyll.Click += BtnUpdateArgyll_Click;
+
+            var lblWorkflowHint = new Label
+            {
+                Text = "How it works after patching:\n" +
+                       "  • Open JVC AutoCal 14 normally — on the Select Sensor screen you will see a new 'ArgyllCMS' button next to Spyder.\n" +
+                       "  • Clicking 'ArgyllCMS' pops up a setup dialog for any ArgyllCMS meter (i1Display Pro, Calibrite, ColorMunki, i1Pro, etc.)\n" +
+                       "    to choose your meter, mode (-e/-p/-a), .ccss/.ccmx correction, and observer. Settings are saved automatically.",
+                AutoSize = true,
+                ForeColor = Color.DimGray,
+                Font = new Font("Segoe UI", 8.5f),
+                Margin = new Padding(22, 6, 2, 2)
+            };
+
+            patchLayout.Controls.Add(_chkScorpioWindows, 0, 0);
+            patchLayout.SetColumnSpan(_chkScorpioWindows, 2);
+            patchLayout.Controls.Add(_chkUnlockAllModes, 0, 1);
+            patchLayout.SetColumnSpan(_chkUnlockAllModes, 2);
+            patchLayout.Controls.Add(_chkEnableArgyll, 0, 2);
+            patchLayout.SetColumnSpan(_chkEnableArgyll, 2);
+            patchLayout.Controls.Add(_lblArgyllStatus, 0, 3);
+            patchLayout.Controls.Add(_btnUpdateArgyll, 1, 3);
+            patchLayout.Controls.Add(lblWorkflowHint, 0, 4);
+            patchLayout.SetColumnSpan(lblWorkflowHint, 2);
+
+            grpPatches.Controls.Add(patchLayout);
+            root.Controls.Add(grpPatches, 0, 2);
+
+            // Section 3: Primary Action Buttons + Progress Bar
+            var actionLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 3,
+                RowCount = 2,
+                AutoSize = true,
+                Margin = new Padding(0, 2, 0, 8)
+            };
+            actionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            actionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            actionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            var lblAdmin = new Label
+            {
+                Text = IsAdministrator() ? "Running as Administrator" : "Will request Administrator (UAC) if patching Program Files",
+                AutoSize = true,
+                ForeColor = IsAdministrator() ? Color.DarkGreen : Color.DimGray,
+                Anchor = AnchorStyles.Left
+            };
+
+            _btnApplyPatch = new Button
+            {
+                Text = "Apply Patch to AutoCal 14 v2.0",
+                BackColor = Color.FromArgb(24, 114, 210),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI Semibold", 10f, FontStyle.Bold),
+                AutoSize = true,
+                Padding = new Padding(18, 6, 18, 6),
+                Cursor = Cursors.Hand
+            };
+            _btnApplyPatch.FlatAppearance.BorderSize = 0;
+            _btnApplyPatch.Click += BtnApplyPatch_Click;
+
+            _btnRestore = new Button
+            {
+                Text = "Restore Original AutoCal",
+                AutoSize = true,
+                Padding = new Padding(12, 6, 12, 6),
+                Margin = new Padding(8, 3, 0, 3)
+            };
+            _btnRestore.Click += BtnRestore_Click;
+
+            _progress = new ProgressBar
+            {
+                Dock = DockStyle.Fill,
+                Height = 16,
+                Margin = new Padding(0, 8, 0, 0),
+                Style = ProgressBarStyle.Continuous
+            };
+
+            actionLayout.Controls.Add(lblAdmin, 0, 0);
+            actionLayout.Controls.Add(_btnApplyPatch, 1, 0);
+            actionLayout.Controls.Add(_btnRestore, 2, 0);
+            actionLayout.Controls.Add(_progress, 0, 1);
+            actionLayout.SetColumnSpan(_progress, 3);
+            root.Controls.Add(actionLayout, 0, 3);
+
+            // Section 4: Log
+            _txtLog = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Font = new Font("Consolas", 8.5f),
+                BackColor = Color.White
+            };
+            root.Controls.Add(_txtLog, 0, 4);
+
+            Controls.Add(root);
+        }
+
+        private void PopulateDefaults(string initialDir)
+        {
+            _txtAutoCalDir.Text = !string.IsNullOrEmpty(initialDir)
+                ? initialDir
+                : AutoCalPatcher.DefaultInstallDir;
+            RefreshDirStatus();
+            RefreshArgyllStatus();
+            Log("Ready. Click 'Apply Patch to AutoCal 14 v2.0' to set up 10% windows and ArgyllCMS.");
+        }
+
+        private void RefreshDirStatus()
+        {
+            var dir = _txtAutoCalDir.Text.Trim();
+            if (AutoCalPatcher.IsValidAutoCalDir(dir))
+            {
+                bool hasBak = AutoCalPatcher.HasBackups(dir);
+                _lblDirStatus.Text = hasBak
+                    ? "Valid AutoCal 14 v2.0 detected (original .orig backups present — safe to re-patch or restore)."
+                    : "Valid AutoCal 14 v2.0 detected (automatic .orig backups will be created before patching).";
+                _lblDirStatus.ForeColor = Color.DarkGreen;
+                _btnRestore.Enabled = hasBak;
+            }
+            else
+            {
+                _lblDirStatus.Text = "AutoCal 14 v2.0 not found in this folder. Click Browse to locate Projector Calibration Software 14.exe.";
+                _lblDirStatus.ForeColor = Color.Firebrick;
+                _btnRestore.Enabled = false;
+            }
+            RefreshArgyllStatus();
+        }
+
+        private string GetTargetArgyllDir() => Path.Combine(_txtAutoCalDir.Text.Trim(), "ArgyllCMS");
+
+        private void RefreshArgyllStatus()
+        {
+            var inAutoCal = Path.Combine(GetTargetArgyllDir(), "spotread.exe");
+            var bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArgyllCMS", "spotread.exe");
+
+            if (File.Exists(inAutoCal))
+            {
+                _lblArgyllStatus.Text = "ArgyllCMS status: Installed in AutoCal folder (spotread.exe ready)";
+                _lblArgyllStatus.ForeColor = Color.DarkGreen;
+            }
+            else if (File.Exists(bundled))
+            {
+                _lblArgyllStatus.Text = "ArgyllCMS status: Bundled next to patcher (will be copied automatically)";
+                _lblArgyllStatus.ForeColor = Color.DarkGreen;
+            }
+            else
+            {
+                _lblArgyllStatus.Text = "ArgyllCMS status: Will auto-download from argyllcms.com during patch (no manual install)";
+                _lblArgyllStatus.ForeColor = Color.FromArgb(40, 90, 160);
+            }
+        }
+
+        private void BtnBrowseDir_Click(object sender, EventArgs e)
+        {
+            using (var dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Select JVC Projector Calibration Software 14 v2.0 folder";
+                if (Directory.Exists(_txtAutoCalDir.Text))
+                    dlg.SelectedPath = _txtAutoCalDir.Text;
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                    _txtAutoCalDir.Text = dlg.SelectedPath;
+            }
+        }
+
+        private async void BtnUpdateArgyll_Click(object sender, EventArgs e)
+        {
+            if (_busy) return;
+            var runningErr = AutoCalPatcher.CheckRunningProcesses();
+            if (runningErr != null)
+            {
+                MessageBox.Show(this, runningErr, "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            var dir = _txtAutoCalDir.Text.Trim();
+            if (!AutoCalPatcher.IsValidAutoCalDir(dir))
+            {
+                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!EnsureWritableOrElevate(dir)) return;
+
+            SetBusy(true);
+            try
+            {
+                var prog = new Progress<DownloadProgressInfo>(p =>
+                {
+                    _progress.Value = Math.Max(0, Math.Min(100, p.Percent));
+                    if (p.LogLine) Log(p.Status);
+                });
+                var path = await ArgyllDownloader.EnsureArgyllInstalledAsync(GetTargetArgyllDir(), forceDownload: true, prog, CancellationToken.None);
+                Log("spotread.exe updated at: " + path);
+                RefreshArgyllStatus();
+            }
+            catch (Exception ex)
+            {
+                Log("[ERROR] ArgyllCMS download failed: " + ex.Message);
+                MessageBox.Show(this, "Failed to download ArgyllCMS:\n" + ex.Message, "Download Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        private async void BtnApplyPatch_Click(object sender, EventArgs e)
+        {
+            if (_busy) return;
+            var runningErr = AutoCalPatcher.CheckRunningProcesses();
+            if (runningErr != null)
+            {
+                MessageBox.Show(this, runningErr, "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            var dir = _txtAutoCalDir.Text.Trim();
+            if (!AutoCalPatcher.IsValidAutoCalDir(dir))
+            {
+                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!EnsureWritableOrElevate(dir)) return;
+
+            SetBusy(true);
+            _progress.Value = 0;
+            try
+            {
+                if (_chkEnableArgyll.Checked)
+                {
+                    var prog = new Progress<DownloadProgressInfo>(p =>
+                    {
+                        _progress.Value = Math.Max(0, Math.Min(80, p.Percent * 80 / 100));
+                        if (p.LogLine) Log(p.Status);
+                    });
+                    await ArgyllDownloader.EnsureArgyllInstalledAsync(GetTargetArgyllDir(), forceDownload: false, prog, CancellationToken.None);
+                }
+
+                _progress.Value = 85;
+                var options = new PatchOptions
+                {
+                    AutoCalDir = dir,
+                    EnableScorpioWindows = _chkScorpioWindows.Checked,
+                    UnlockWindowsAllModes = _chkUnlockAllModes.Checked,
+                    EnableArgyllCms = _chkEnableArgyll.Checked
+                };
+
+                var report = await Task.Run(() => AutoCalPatcher.Apply(options));
+                foreach (var step in report.Steps)
+                    Log("[OK] " + step);
+
+                if (report.Success)
+                {
+                    _progress.Value = 100;
+                    RefreshDirStatus();
+                    RefreshArgyllStatus();
+                    Log("PATCH COMPLETE!");
+
+                    string msg = "JVC AutoCal 14 v2.0 has been patched successfully!\n\nNext steps inside AutoCal 14:";
+                    if (_chkEnableArgyll.Checked)
+                        msg += "\n• On the Sensor screen, click the new 'ArgyllCMS' button (next to Spyder) to pick your meter, mode, and .ccss/.ccmx correction.";
+                    if (_chkScorpioWindows.Checked)
+                        msg += "\n• On the Placement screen, choose your window size (defaults to 10%).";
+
+                    MessageBox.Show(this, msg, "Patch Succeeded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    Log("[ERROR] " + report.Error);
+                    MessageBox.Show(this, "Patch failed:\n\n" + report.Error, "Patch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("[ERROR] " + ex.Message);
+                MessageBox.Show(this, "Patch failed:\n\n" + ex.Message, "Patch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        private void BtnRestore_Click(object sender, EventArgs e)
+        {
+            if (_busy) return;
+            var dir = _txtAutoCalDir.Text.Trim();
+            if (!EnsureWritableOrElevate(dir)) return;
+
+            var confirm = MessageBox.Show(this,
+                "Restore original unpatched AutoCal 14 v2.0 files from .orig backups?",
+                "Confirm Restore", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes) return;
+
+            var report = AutoCalPatcher.RestoreOriginals(dir);
+            foreach (var s in report.Steps) Log("[OK] " + s);
+
+            if (report.Success)
+            {
+                RefreshDirStatus();
+                MessageBox.Show(this, "Original AutoCal 14 v2.0 files have been restored.", "Restore Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                Log("[ERROR] " + report.Error);
+                MessageBox.Show(this, "Restore failed:\n" + report.Error, "Restore Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private bool EnsureWritableOrElevate(string dir)
+        {
+            if (CanWriteToDirectory(dir))
+                return true;
+
+            var ask = MessageBox.Show(this,
+                "Modifying files in:\n" + dir + "\nrequires Administrator privileges.\n\nRelaunch JvcAutoCalPatcher as Administrator?",
+                "Administrator Privileges Required",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            if (ask != DialogResult.Yes)
+                return false;
+
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = Application.ExecutablePath,
+                    Arguments = "\"" + dir.TrimEnd('\\') + "\"",
+                    UseShellExecute = true,
+                    Verb = "runas"
+                });
+                Close();
+            }
+            catch (Exception ex)
+            {
+                Log("Elevation cancelled or failed: " + ex.Message);
+            }
+            return false;
+        }
+
+        private static bool CanWriteToDirectory(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
+            try
+            {
+                var testFile = Path.Combine(dir, ".patcher_write_test_" + Guid.NewGuid().ToString("N"));
+                using (File.Create(testFile, 1, FileOptions.DeleteOnClose)) { }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsAdministrator()
+        {
+            try
+            {
+                using (var id = WindowsIdentity.GetCurrent())
+                    return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void SetBusy(bool busy)
+        {
+            _busy = busy;
+            _btnApplyPatch.Enabled = !busy;
+            _btnRestore.Enabled = !busy && AutoCalPatcher.HasBackups(_txtAutoCalDir.Text.Trim());
+            _btnUpdateArgyll.Enabled = !busy && _chkEnableArgyll.Checked;
+            Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
+        }
+
+        private void Log(string message)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke((Action)(() => Log(message)));
+                return;
+            }
+            _txtLog.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
+        }
+    }
+}

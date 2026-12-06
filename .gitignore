@@ -1,0 +1,23 @@
+# Build outputs
+bin/
+obj/
+*.tmp
+*.orig
+*.log
+
+# Local NuGet cache / sandbox config
+.nuget/
+NuGet.config
+
+# IDE / OS files
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Downloaded ArgyllCMS binaries (downloaded at runtime)
+ArgyllCMS/
