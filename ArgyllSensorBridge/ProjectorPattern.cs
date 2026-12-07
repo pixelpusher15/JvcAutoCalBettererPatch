@@ -1,0 +1,93 @@
+using System;
+using System.Reflection;
+using System.Threading;
+
+namespace ArgyllSensorBridge
+{
+    /// <summary>
+    /// Shows and clears a full-field 100% white pattern on the projector through AutoCal's own functions,
+    /// the same calls AutoCal's sensor placement screen (SetItem) makes, so no projector commands are
+    /// invented here. Only works inside AutoCal while it holds the projector connection, which it does
+    /// from the Select Sensor screen onwards.
+    /// </summary>
+    internal static class ProjectorPattern
+    {
+        private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+        private const int WhitePattern = 8; // AutoCal's placement pattern: internal white raster at level 4095/4095/4095
+        private static readonly object Gate = new object();
+
+        /// <summary>Returns AutoCal's AppControl when it is connected to the projector, otherwise null.</summary>
+        private static object GetConnectedMainCtrl(out string whyNot)
+        {
+            whyNot = null;
+            var mainCtrl = Assembly.GetEntryAssembly()?.GetType("AppCtrl.Program")?.GetField("mainCtrl", Flags)?.GetValue(null);
+            if (mainCtrl == null)
+            {
+                whyNot = "not running inside AutoCal";
+                return null;
+            }
+            var t = mainCtrl.GetType();
+            bool connected = t.GetProperty("OkNetWork", Flags)?.GetValue(mainCtrl) is bool ok && ok;
+            string state = t.GetField("process_type", Flags)?.GetValue(mainCtrl)?.ToString();
+            if (!connected || state != "DO")
+            {
+                whyNot = "AutoCal is not connected to the projector";
+                return null;
+            }
+            return mainCtrl;
+        }
+
+        /// <summary>Puts up 100% white. Returns false (with a reason) if the projector can't be driven.</summary>
+        public static bool ShowWhite(out string whyNot)
+        {
+            lock (Gate)
+            {
+                var mainCtrl = GetConnectedMainCtrl(out whyNot);
+                if (mainCtrl == null) return false;
+                var t = mainCtrl.GetType();
+                try
+                {
+                    // As SetItem_Load: turn the projector's own menu test pattern off first; it needs a moment.
+                    t.GetMethod("getTestpatternOff", Flags, null, Type.EmptyTypes, null)?.Invoke(mainCtrl, null);
+                    if (!(t.GetProperty("Testpattern_Off", Flags)?.GetValue(mainCtrl) is bool off && off))
+                    {
+                        t.GetMethod("setTestpatternOff", Flags, null, Type.EmptyTypes, null)?.Invoke(mainCtrl, null);
+                        Thread.Sleep(3500);
+                    }
+
+                    t.GetMethod("setTestPattern", Flags, null, new[] { typeof(int) }, null)?.Invoke(mainCtrl, new object[] { WhitePattern });
+                    if (t.GetProperty("OnReonInternalPattern", Flags)?.GetValue(mainCtrl) is bool on && on)
+                        return true;
+                    whyNot = "the projector did not accept the white pattern";
+                    Clear();
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    whyNot = (ex as TargetInvocationException)?.InnerException?.Message ?? ex.Message;
+                    Clear();
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>Removes the pattern again, as SetItem does when it closes.</summary>
+        public static void Clear()
+        {
+            lock (Gate)
+            {
+                var mainCtrl = GetConnectedMainCtrl(out _);
+                if (mainCtrl == null) return;
+                var t = mainCtrl.GetType();
+                try
+                {
+                    t.GetMethod("setTestPattern", Flags, null, new[] { typeof(int) }, null)?.Invoke(mainCtrl, new object[] { 0 });
+                    if (t.GetProperty("OnSAXPattern", Flags)?.GetValue(mainCtrl) is bool sax && sax)
+                        t.GetMethod("setSaxPattern_leo3", Flags, null, new[] { typeof(int), typeof(bool) }, null)
+                            ?.Invoke(mainCtrl, new object[] { 0, false });
+                }
+                catch { }
+            }
+        }
+    }
+}

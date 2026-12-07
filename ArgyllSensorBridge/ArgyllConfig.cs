@@ -14,8 +14,8 @@ namespace ArgyllSensorBridge
         /// <summary>Relative to AutoCal directory (default ArgyllCMS\spotread.exe) or absolute path.</summary>
         public string SpotreadPath { get; set; } = @"ArgyllCMS\spotread.exe";
 
-        /// <summary>"e" = Emissive/Display, "p" = Projector/Telephoto, "a" = Ambient</summary>
-        public string MeasureMode { get; set; } = "e";
+        /// <summary>"p" = Projector/Telephoto (default), "e" = Emissive/Display, "a" = Ambient</summary>
+        public string MeasureMode { get; set; } = "p";
 
         /// <summary>Optional -y display type character ("", "l", "c")</summary>
         public string DisplayType { get; set; } = "";
@@ -38,6 +38,9 @@ namespace ArgyllSensorBridge
         /// <summary>Instrument port index (-c N). 0 = auto (first detected).</summary>
         public int PortIndex { get; set; } = 0;
 
+        /// <summary>Name of the meter picked in the setup dialog (e.g. "JETI specbos 1211"); "" = not known.</summary>
+        public string MeterName { get; set; } = "";
+
         /// <summary>Optional extra raw CLI arguments appended to spotread</summary>
         public string ExtraArgs { get; set; } = "";
 
@@ -49,6 +52,12 @@ namespace ArgyllSensorBridge
 
         /// <summary>Write diagnostic logs to %LocalAppData%\JvcAutoCalBettererPatch\argyll_bridge.log</summary>
         public bool EnableLog { get; set; } = true;
+
+        /// <summary>Format version of the saved settings; 0 = saved before versioning existed.</summary>
+        public int SettingsVersion { get; set; }
+
+        /// <summary>2: reading mode default changed from Display ("e") to Projector ("p").</summary>
+        public const int CurrentSettingsVersion = 2;
 
         public const string ConfigFileName = "argyll_config.json";
 
@@ -91,7 +100,12 @@ namespace ArgyllSensorBridge
                 var json = File.ReadAllText(pathToRead, Encoding.UTF8);
                 var ser = new JavaScriptSerializer();
                 var cfg = ser.Deserialize<ArgyllConfig>(json);
-                return cfg ?? new ArgyllConfig { Enabled = true };
+                if (cfg == null)
+                    return new ArgyllConfig { Enabled = true };
+                // Older versions saved the then-default Display mode for everyone; move those to Projector once.
+                if (cfg.SettingsVersion < CurrentSettingsVersion && string.Equals(cfg.MeasureMode, "e", StringComparison.OrdinalIgnoreCase))
+                    cfg.MeasureMode = "p";
+                return cfg;
             }
             catch
             {
@@ -104,6 +118,7 @@ namespace ArgyllSensorBridge
             var dir = GetUserDataDir();
             Directory.CreateDirectory(dir);
             var path = GetUserConfigPath();
+            SettingsVersion = CurrentSettingsVersion;
             var ser = new JavaScriptSerializer();
             File.WriteAllText(path, PrettyPrintJson(ser.Serialize(this)), Encoding.UTF8);
         }
@@ -126,24 +141,37 @@ namespace ArgyllSensorBridge
             return Path.GetFullPath(Path.Combine(baseDir ?? GetInstallDir(), p));
         }
 
-        public string BuildSpotreadArgs(string baseDir = null)
+        public string BuildSpotreadArgs(string baseDir = null) => BuildSpotreadArgs(baseDir, null);
+
+        /// <summary>
+        /// Options the picked meter can't take are left out: spectrometers get no correction or display type,
+        /// Klein meters only .ccmx corrections. <paramref name="fallbacks"/> drops what spotread itself rejected.
+        /// </summary>
+        public string BuildSpotreadArgs(string baseDir, SpotreadFallbacks fallbacks)
         {
             var args = new List<string>();
+            var kind = MeterKinds.Classify(MeterName);
 
-            var mode = (MeasureMode ?? "e").Trim().ToLowerInvariant();
-            if (mode == "p") args.Add("-p");
+            var mode = (MeasureMode ?? "p").Trim().ToLowerInvariant();
+            if (mode == "e") args.Add("-e");
             else if (mode == "a") args.Add("-a");
-            else args.Add("-e");
+            else args.Add(fallbacks != null && fallbacks.UseDisplayMode ? "-e" : "-p");
 
             if (PortIndex > 0)
                 args.Add("-c " + PortIndex);
 
             var corr = ResolveCorrectionPath(baseDir);
+            if (fallbacks != null && fallbacks.DropCorrection)
+                corr = null;
+            if (!MeterKinds.UsesCorrection(kind, corr))
+                corr = null;
+
+            bool useDisplayType = MeterKinds.UsesDisplayType(kind) && !(fallbacks != null && fallbacks.DropDisplayType);
             if (!string.IsNullOrEmpty(corr))
             {
                 args.Add("-X \"" + corr + "\"");
             }
-            else if (!string.IsNullOrWhiteSpace(DisplayType))
+            else if (useDisplayType && !string.IsNullOrWhiteSpace(DisplayType))
             {
                 args.Add("-y " + DisplayType.Trim());
             }

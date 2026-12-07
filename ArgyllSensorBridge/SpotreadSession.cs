@@ -33,6 +33,59 @@ namespace ArgyllSensorBridge
     }
 
     /// <summary>
+    /// Options spotread refused for the connected meter, learned from its startup errors so the
+    /// next start leaves them out instead of failing again.
+    /// </summary>
+    public sealed class SpotreadFallbacks
+    {
+        /// <summary>The meter has no telephoto mode: read with -e instead of -p.</summary>
+        public bool UseDisplayMode { get; private set; }
+        /// <summary>The meter can't take the selected .ccss/.ccmx: leave -X out.</summary>
+        public bool DropCorrection { get; private set; }
+        /// <summary>The meter doesn't know the selected display type: leave -y out.</summary>
+        public bool DropDisplayType { get; private set; }
+
+        /// <summary>
+        /// Looks for a refused option in spotread's output. Returns true, with a note for the user, when
+        /// it found one not already worked around, so a retry without it can succeed.
+        /// </summary>
+        public bool LearnFrom(string output, string args, out string note)
+        {
+            note = null;
+            if (string.IsNullOrEmpty(output)) return false;
+            args = args ?? "";
+
+            if (!UseDisplayMode && args.Contains("-p") &&
+                output.IndexOf("Need telephoto spot capability", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                UseDisplayMode = true;
+                note = "This meter has no projector (telephoto) mode, so Display mode is used. Readings are the same absolute values.";
+                return true;
+            }
+
+            if (!DropCorrection && args.Contains("-X ") &&
+                (output.IndexOf("doesn't have Colorimeter Calibration Spectral Sample capability", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 output.IndexOf("doesn't have Colorimeter Correction Matrix capability", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                DropCorrection = true;
+                note = "This meter can't use the selected correction file, so it is measuring without one.";
+                return true;
+            }
+
+            if (!DropDisplayType && args.Contains("-y ") &&
+                (output.IndexOf("Failed to locate display type", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 output.IndexOf("Setting display type ix", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                DropDisplayType = true;
+                note = "This meter doesn't have the selected display type, so its default is used.";
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Manages a persistent interactive spotread.exe process using ARGYLL_NOT_INTERACTIVE=1.
     /// Resilient to Thread.Abort() (used by AutoCal's SetItem_FormClosing and doCalib.Stop_MouseUp),
     /// non-fatal misreads, mid-session calibration prompts, and immediate ForceStop() cancellation.
@@ -56,6 +109,9 @@ namespace ArgyllSensorBridge
         private readonly ArgyllConfig _config;
         private readonly string _baseDir;
         private readonly Func<string, bool> _calibrationPromptCallback;
+        private readonly Func<bool> _repositionPromptCallback;
+        private readonly SpotreadFallbacks _fallbacks = new SpotreadFallbacks();
+        private readonly List<string> _adjustmentNotes = new List<string>();
         private readonly object _sync = new object();
         private readonly object _bufLock = new object();
         private readonly StringBuilder _buffer = new StringBuilder();
@@ -67,16 +123,29 @@ namespace ArgyllSensorBridge
         private volatile bool _exited;
         private volatile bool _cancelled;
         private volatile bool _needsResync;
+        private volatile bool _repositionPending;
+        private string _lastStartOutput;
         private bool _disposed;
 
         public string LastError { get; private set; }
         public string InstrumentSummary { get; private set; }
 
-        public SpotreadSession(ArgyllConfig config, string baseDir = null, Func<string, bool> calibrationPromptCallback = null)
+        /// <summary>Options this session had to drop because the meter refused them (shown to the user).</summary>
+        public IReadOnlyList<string> AdjustmentNotes => _adjustmentNotes;
+
+        /// <summary>Options spotread refused for this meter so far.</summary>
+        public SpotreadFallbacks Fallbacks => _fallbacks;
+
+        /// <param name="calibrationPromptCallback">Shows spotread's calibration instructions; false cancels.</param>
+        /// <param name="repositionPromptCallback">After a calibration that moved the meter (white tile, cap,
+        /// calibration position), asks the user to aim it at the screen again; false cancels.</param>
+        public SpotreadSession(ArgyllConfig config, string baseDir = null, Func<string, bool> calibrationPromptCallback = null,
+            Func<bool> repositionPromptCallback = null)
         {
             _config = config ?? throw new ArgumentNullException(nameof(config));
             _baseDir = baseDir ?? ArgyllConfig.GetInstallDir();
             _calibrationPromptCallback = calibrationPromptCallback ?? DefaultCalibrationPrompt;
+            _repositionPromptCallback = repositionPromptCallback ?? DefaultRepositionPrompt;
         }
 
         /// <summary>
@@ -109,11 +178,35 @@ namespace ArgyllSensorBridge
             }
         }
 
+        /// <summary>
+        /// Starts spotread; if it refuses an option the meter doesn't support (telephoto mode, the correction file,
+        /// the display type), starts it again without that option. One retry per kind of refusal at most.
+        /// </summary>
         private bool StartLocked()
+        {
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                var args = _config.BuildSpotreadArgs(_baseDir, _fallbacks);
+                if (StartOnce(args))
+                    return true;
+                if (_cancelled || _disposed)
+                    return false;
+                if (!_fallbacks.LearnFrom(_lastStartOutput, args, out var note))
+                    return false;
+                Log("Retrying spotread: " + note);
+                if (!_adjustmentNotes.Contains(note))
+                    _adjustmentNotes.Add(note);
+            }
+            return false;
+        }
+
+        private bool StartOnce(string args)
         {
             StopInternal();
             LastError = null;
+            _lastStartOutput = null;
             _needsResync = false;
+            _repositionPending = false;
 
             var exe = _config.ResolveSpotreadPath(_baseDir);
             if (!File.Exists(exe))
@@ -123,7 +216,6 @@ namespace ArgyllSensorBridge
                 return false;
             }
 
-            var args = _config.BuildSpotreadArgs(_baseDir);
             Log($"Starting spotread: \"{exe}\" {args}");
 
             var psi = new ProcessStartInfo
@@ -161,8 +253,9 @@ namespace ArgyllSensorBridge
 
                 if (!WaitUntilReady(_config.TimeoutMs))
                 {
+                    _lastStartOutput = GetBufferSnapshot();
                     if (string.IsNullOrEmpty(LastError))
-                        LastError = "Timed out waiting for instrument to initialize.\nOutput:\n" + GetBufferSnapshot();
+                        LastError = "Timed out waiting for instrument to initialize.\nOutput:\n" + _lastStartOutput;
                     Log("ERROR: " + LastError);
                     StopInternal();
                     return false;
@@ -221,14 +314,11 @@ namespace ArgyllSensorBridge
                 if (IsCalibrationPrompt(existing))
                 {
                     Log("Pending calibration prompt detected before reading: " + existing.Trim());
-                    if (!_calibrationPromptCallback(CleanPromptText(existing)))
+                    if (!AnswerCalibrationPrompt(existing))
                     {
                         LastError = "Calibration cancelled by user.";
-                        try { SendLine("Q"); } catch { }
                         return false;
                     }
-                    ClearBuffer();
-                    SendLine("");
                     if (!WaitUntilReady(_config.TimeoutMs))
                     {
                         _needsResync = true;
@@ -289,10 +379,17 @@ namespace ArgyllSensorBridge
                         if (IsCalibrationPrompt(text))
                         {
                             Log("Mid-session calibration prompt detected: " + text.Trim());
-                            if (!_calibrationPromptCallback(CleanPromptText(text)))
+                            if (!AnswerCalibrationPrompt(text))
                             {
                                 LastError = "Calibration cancelled by user.";
-                                try { SendLine("Q"); } catch { }
+                                return false;
+                            }
+                            // Let the calibration finish (and the meter be re-aimed), then take this reading again
+                            // from the ready prompt rather than failing it.
+                            if (!WaitUntilReady(_config.TimeoutMs))
+                            {
+                                if (string.IsNullOrEmpty(LastError))
+                                    LastError = "Instrument did not return to ready state after calibration.";
                                 return false;
                             }
                             ClearBuffer();
@@ -421,19 +518,23 @@ namespace ArgyllSensorBridge
                 var text = GetBufferSnapshot();
 
                 if (IsReadyPrompt(text))
+                {
+                    if (!ConfirmRepositionIfNeeded())
+                    {
+                        LastError = "Measurement was cancelled after instrument calibration.";
+                        return false;
+                    }
                     return true;
+                }
 
                 if (IsCalibrationPrompt(text))
                 {
-                    Log("Initial calibration prompt: " + text.Trim());
-                    if (!_calibrationPromptCallback(CleanPromptText(text)))
+                    Log("Calibration prompt: " + text.Trim());
+                    if (!AnswerCalibrationPrompt(text))
                     {
                         LastError = "Instrument calibration was cancelled by the user.";
-                        try { SendLine("Q"); } catch { }
                         return false;
                     }
-                    ClearBuffer();
-                    SendLine("");
                     sw.Restart();
                     continue;
                 }
@@ -489,10 +590,16 @@ namespace ArgyllSensorBridge
             if (string.IsNullOrEmpty(text)) return false;
             if (IsReadyPrompt(text) || IsRetryPrompt(text)) return false;
 
+            // Every step of Argyll's inst_handle_calibrate() ends with this line, whatever the meter asks for
+            // ("Place the instrument on its reflective white reference", "Place cap on the instrument", ...).
+            if (text.IndexOf("and then hit any key to continue", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+
             bool hasCalWord =
                 text.IndexOf("calibrat", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 text.IndexOf("white tile", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                text.IndexOf("reference tile", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("reference", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("light trap", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 text.IndexOf("dark", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 text.IndexOf("sensor cover", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 (text.IndexOf("ambient", StringComparison.OrdinalIgnoreCase) >= 0 && text.IndexOf("position", StringComparison.OrdinalIgnoreCase) >= 0);
@@ -506,10 +613,49 @@ namespace ArgyllSensorBridge
             return hasCalWord && hasKeyPrompt;
         }
 
+        /// <summary>
+        /// Shows spotread's calibration instructions and answers the prompt. Remembers whether the user had to
+        /// move the meter (onto its white tile, cap or calibration position) so it can be re-aimed before measuring.
+        /// </summary>
+        private bool AnswerCalibrationPrompt(string text)
+        {
+            if (!_calibrationPromptCallback(CleanPromptText(text)))
+            {
+                try { SendLine("Q"); } catch { }
+                return false;
+            }
+            if (NeedsMeterMoved(text))
+                _repositionPending = true;
+            ClearBuffer();
+            SendLine("");
+            return true;
+        }
+
+        private bool ConfirmRepositionIfNeeded()
+        {
+            if (!_repositionPending) return true;
+            _repositionPending = false;
+            Log("Calibration done; asking the user to aim the meter at the screen again.");
+            return _repositionPromptCallback();
+        }
+
+        internal static bool NeedsMeterMoved(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            foreach (var word in new[] { "tile", "position", "place", "cap", "cover" })
+                if (text.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            return false;
+        }
+
         private static bool HasFatalError(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
             return text.IndexOf("Diagnostic: No instrument", StringComparison.OrdinalIgnoreCase) >= 0
+                // Options the meter can't do; StartLocked retries without them
+                || text.IndexOf("Need telephoto spot capability", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("doesn't have Colorimeter", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("Failed to locate display type", StringComparison.OrdinalIgnoreCase) >= 0
                 || text.IndexOf("Error -", StringComparison.OrdinalIgnoreCase) >= 0
                 || text.IndexOf("spotread: Error", StringComparison.OrdinalIgnoreCase) >= 0
                 || text.IndexOf("failed to open", StringComparison.OrdinalIgnoreCase) >= 0
@@ -545,6 +691,17 @@ namespace ArgyllSensorBridge
         {
             var result = MessageBox.Show(
                 message + "\n\nClick OK when ready to calibrate, or Cancel to abort.",
+                "ArgyllCMS Instrument Calibration",
+                MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Information);
+            return result == DialogResult.OK;
+        }
+
+        private static bool DefaultRepositionPrompt()
+        {
+            var result = MessageBox.Show(
+                "Meter calibration finished.\n\nPut the meter back in its measuring position, aimed at the projector screen, " +
+                "then click OK to continue. Cancel stops the measurement.",
                 "ArgyllCMS Instrument Calibration",
                 MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Information);
@@ -632,7 +789,9 @@ namespace ArgyllSensorBridge
                 {
                     var stdoutTask = p.StandardOutput.ReadToEndAsync();
                     var stderrTask = p.StandardError.ReadToEndAsync();
-                    if (!p.WaitForExit(8000))
+                    // JETI and Klein are serial meters: spotread probes each COM port at several baud rates
+                    // before printing the list, which can take a while on PCs with many (e.g. Bluetooth) ports.
+                    if (!p.WaitForExit(30000))
                     {
                         try { p.Kill(); } catch { }
                         p.WaitForExit(1000);

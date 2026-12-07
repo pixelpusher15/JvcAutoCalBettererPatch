@@ -1,0 +1,3 @@
+# Meter correction files are data: keep their bytes exactly as shipped.
+*.ccss -text
+*.ccmx -text
