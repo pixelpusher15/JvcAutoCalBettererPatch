@@ -85,7 +85,16 @@ namespace JvcAutoCalBettererPatch
                 ? args[0]
                 : null;
 
-            Application.Run(new MainForm(initialDir));
+            // The window's checkbox choices, carried over when it relaunches itself as Administrator.
+            bool windows = true, allModes = true, argyll = true;
+            foreach (var a in args ?? new string[0])
+            {
+                if (string.Equals(a, "--no-windows", StringComparison.OrdinalIgnoreCase)) windows = false;
+                if (string.Equals(a, "--no-all-modes", StringComparison.OrdinalIgnoreCase)) allModes = false;
+                if (string.Equals(a, "--no-argyll", StringComparison.OrdinalIgnoreCase)) argyll = false;
+            }
+
+            Application.Run(new MainForm(initialDir, windows, allModes, argyll));
             return 0;
         }
     }

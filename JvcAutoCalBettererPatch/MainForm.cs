@@ -32,7 +32,7 @@ namespace JvcAutoCalBettererPatch
         private bool _busy;
         private DateTime _lastLaunchUtc = DateTime.MinValue;
 
-        public MainForm(string initialDir = null)
+        public MainForm(string initialDir = null, bool windows = true, bool allModes = true, bool argyll = true)
         {
             SuspendLayout();
             // All pixel sizes below are written for 96 DPI. The app is DPI-aware (app.manifest),
@@ -49,6 +49,10 @@ namespace JvcAutoCalBettererPatch
             BackColor = Color.FromArgb(246, 248, 250);
 
             BuildUi();
+            // All modes first: ticking or unticking the window patch then sets whether it is enabled.
+            _chkUnlockAllModes.Checked = allModes;
+            _chkScorpioWindows.Checked = windows;
+            _chkEnableArgyll.Checked = argyll;
             ResumeLayout(false);
             PopulateDefaults(initialDir);
         }
@@ -764,7 +768,10 @@ namespace JvcAutoCalBettererPatch
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = Application.ExecutablePath,
-                    Arguments = "\"" + dir.TrimEnd('\\') + "\"",
+                    Arguments = "\"" + dir.TrimEnd('\\') + "\"" +
+                        (_chkScorpioWindows.Checked ? "" : " --no-windows") +
+                        (_chkUnlockAllModes.Checked ? "" : " --no-all-modes") +
+                        (_chkEnableArgyll.Checked ? "" : " --no-argyll"),
                     UseShellExecute = true,
                     Verb = "runas"
                 });
