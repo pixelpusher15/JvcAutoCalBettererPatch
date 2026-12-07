@@ -4,16 +4,78 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using ArgyllSensorBridge;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
 namespace JvcAutoCalBettererPatch
 {
+    /// <summary>
+    /// One exact AutoCal build the patcher supports. Every patch is written against that build's code,
+    /// and the SHA-256 values refuse anything else.
+    /// </summary>
+    public sealed class AutoCalTarget
+    {
+        /// <summary>AutoCal 14 v2.0: NZ500/NZ700 (window option unlocked) and NZ800/NZ900.</summary>
+        public static readonly AutoCalTarget V14 = new AutoCalTarget
+        {
+            Name = "AutoCal 14 v2.0",
+            ExeName = "Projector Calibration Software 14.exe",
+            DefaultInstallDir = @"C:\Program Files (x86)\JVCKENWOOD\Projector Calibration Software 14 v2.0",
+            WindowModels = "NZ500 / NZ700",
+            PristineExeSha256 = "5960209bbe2c4aebe8e5beb1ad3950052395babf7d9b42a13b7b91029b274f74",
+            PristineSensorSha256 = "32979f446f964ebbee1acba37840dd6902bb4d921daa762ef2ca4a71ba145ab8",
+        };
+
+        /// <summary>
+        /// AutoCal 13 v1.20: NZ7/NZ8/NZ9 (and NP5). It has no window option at all, so the patch adds
+        /// AutoCal 14's. It runs on .NET 3.5, so ArgyllCMS also needs its .exe.config switched to .NET 4.
+        /// </summary>
+        public static readonly AutoCalTarget V13 = new AutoCalTarget
+        {
+            Name = "AutoCal 13 v1.20",
+            ExeName = "Projector Calibration Software 13.exe",
+            DefaultInstallDir = @"C:\Program Files (x86)\JVCKENWOOD\Projector Calibration Software 13 v1.20",
+            WindowModels = "NZ7 / NZ8 / NZ9",
+            PristineExeSha256 = "fae425d1a1dfbc9096e520be5577cec96b8987e602647bd5b72096fa22fee4ee",
+            PristineSensorSha256 = "641ba6a2886446e4f1b01e2ef61b8b1970de25c45c26d077cc0a464426fe1d7c",
+            PristineConfigSha256 = "83233e66d0f47f016ac44626c179f9006bdb15c22586ee737278a281a8e0a503",
+            RunsOnNet35 = true,
+        };
+
+        public static IReadOnlyList<AutoCalTarget> All { get; } = new[] { V14, V13 };
+
+        public string Name { get; private set; }
+        public string ExeName { get; private set; }
+        public string DefaultInstallDir { get; private set; }
+        /// <summary>The projectors that get the measurement-window option from this patch.</summary>
+        public string WindowModels { get; private set; }
+        public string PristineExeSha256 { get; private set; }
+        public string PristineSensorSha256 { get; private set; }
+        /// <summary>Only for targets whose .exe.config the patch may rewrite.</summary>
+        public string PristineConfigSha256 { get; private set; }
+        public bool RunsOnNet35 { get; private set; }
+
+        public string ProcessName => Path.GetFileNameWithoutExtension(ExeName);
+        public string ConfigName => ExeName + ".config";
+
+        /// <summary>The supported AutoCal in this folder, or null.</summary>
+        public static AutoCalTarget Detect(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
+            return All.FirstOrDefault(t => File.Exists(Path.Combine(dir, t.ExeName)));
+        }
+
+        public override string ToString() => Name;
+    }
+
     public sealed class PatchOptions
     {
         public string AutoCalDir { get; set; }
+        /// <summary>The measurement-window patch: NZ500/NZ700 in AutoCal 14, NZ7/NZ8/NZ9 in AutoCal 13.</summary>
         public bool EnableScorpioWindows { get; set; } = true;
+        /// <summary>AutoCal 14 only: show the window choice in every mode. AutoCal 13 always shows it.</summary>
         public bool UnlockWindowsAllModes { get; set; } = true;
         public bool EnableArgyllCms { get; set; } = true;
     }
@@ -27,36 +89,46 @@ namespace JvcAutoCalBettererPatch
 
     public static class AutoCalPatcher
     {
-        public const string ExeName = "Projector Calibration Software 14.exe";
         public const string SensorDllName = "Sensor_Library.dll";
         public const string BridgeDllName = "ArgyllSensorBridge.dll";
-        public const string DefaultInstallDir = @"C:\Program Files (x86)\JVCKENWOOD\Projector Calibration Software 14 v2.0";
+        public const string WindowMaskDllName = "AutoCalWindowMask.dll";
 
-        // SHA-256 of the official, unmodified AutoCal 14 v2.0 files every patch below was written and checked against.
-        private const string PristineExeSha256 = "5960209bbe2c4aebe8e5beb1ad3950052395babf7d9b42a13b7b91029b274f74";
-        private const string PristineSensorSha256 = "32979f446f964ebbee1acba37840dd6902bb4d921daa762ef2ca4a71ba145ab8";
+        /// <summary>The newest supported AutoCal; the patcher looks here first.</summary>
+        public static string DefaultInstallDir => AutoCalTarget.V14.DefaultInstallDir;
+
+        /// <summary>The first default install folder that holds a supported AutoCal, or AutoCal 14's.</summary>
+        public static string FindDefaultInstallDir()
+        {
+            foreach (var t in AutoCalTarget.All)
+                if (IsValidAutoCalDir(t.DefaultInstallDir))
+                    return t.DefaultInstallDir;
+            return DefaultInstallDir;
+        }
 
         public static bool HasBackups(string dir)
         {
-            if (string.IsNullOrWhiteSpace(dir)) return false;
-            return File.Exists(Path.Combine(dir, ExeName + ".orig"))
-                || File.Exists(Path.Combine(dir, SensorDllName + ".orig"));
+            var target = AutoCalTarget.Detect(dir);
+            if (target == null) return false;
+            return File.Exists(Path.Combine(dir, target.ExeName + ".orig"))
+                || File.Exists(Path.Combine(dir, SensorDllName + ".orig"))
+                || File.Exists(Path.Combine(dir, target.ConfigName + ".orig"));
         }
 
         public static bool IsValidAutoCalDir(string dir)
         {
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
-            return File.Exists(Path.Combine(dir, ExeName))
+            return AutoCalTarget.Detect(dir) != null
                 && File.Exists(Path.Combine(dir, SensorDllName));
         }
 
+        /// <summary>Running AutoCal (13 or 14) or spotread, which would lock the files being patched.</summary>
         public static string CheckRunningProcesses()
         {
             var running = new List<string>();
             try
             {
-                if (Process.GetProcessesByName("Projector Calibration Software 14").Length > 0)
-                    running.Add("Projector Calibration Software 14.exe");
+                foreach (var t in AutoCalTarget.All)
+                    if (Process.GetProcessesByName(t.ProcessName).Length > 0)
+                        running.Add(t.ExeName);
                 if (Process.GetProcessesByName("spotread").Length > 0)
                     running.Add("spotread.exe");
             }
@@ -79,16 +151,28 @@ namespace JvcAutoCalBettererPatch
                 if (!Directory.Exists(dir))
                     throw new DirectoryNotFoundException("AutoCal directory not found: " + dir);
 
+                var t = AutoCalTarget.Detect(dir)
+                    ?? throw new InvalidOperationException("No supported AutoCal was found in this folder.");
+
                 // Check every pair before copying anything, so a stale backup never half-restores.
-                foreach (var (name, sha) in new[] { (ExeName, PristineExeSha256), (SensorDllName, PristineSensorSha256) })
+                foreach (var (name, sha) in new[] { (t.ExeName, t.PristineExeSha256), (SensorDllName, t.PristineSensorSha256) })
                 {
                     var target = Path.Combine(dir, name);
                     if (File.Exists(target + ".orig"))
-                        CheckTargetAndBackup(target, target + ".orig", sha, name);
+                        CheckTargetAndBackup(target, target + ".orig", sha, name, t);
+                }
+                if (t.PristineConfigSha256 != null)
+                {
+                    var config = Path.Combine(dir, t.ConfigName);
+                    if (File.Exists(config + ".orig"))
+                        CheckConfigAndBackup(config, config + ".orig", t);
                 }
 
                 bool restoredAny = false;
-                foreach (var name in new[] { ExeName, SensorDllName })
+                var names = new List<string> { t.ExeName, SensorDllName };
+                if (t.PristineConfigSha256 != null)
+                    names.Add(t.ConfigName);
+                foreach (var name in names)
                 {
                     var target = Path.Combine(dir, name);
                     var backup = target + ".orig";
@@ -125,43 +209,39 @@ namespace JvcAutoCalBettererPatch
                 if (runningErr != null)
                     throw new InvalidOperationException(runningErr);
 
-                if (!IsValidAutoCalDir(options.AutoCalDir))
-                    throw new InvalidOperationException("Selected folder does not contain AutoCal 14 v2.0 (" + ExeName + " and " + SensorDllName + ").");
+                var t = AutoCalTarget.Detect(options.AutoCalDir);
+                if (t == null || !IsValidAutoCalDir(options.AutoCalDir))
+                    throw new InvalidOperationException(
+                        "Selected folder does not contain a supported AutoCal (" +
+                        string.Join(" or ", AutoCalTarget.All.Select(x => x.Name)) + ").");
 
-                var exePath = Path.Combine(options.AutoCalDir, ExeName);
+                var exePath = Path.Combine(options.AutoCalDir, t.ExeName);
                 var sensorPath = Path.Combine(options.AutoCalDir, SensorDllName);
                 var exeOrig = exePath + ".orig";
                 var sensorOrig = sensorPath + ".orig";
+                var configPath = Path.Combine(options.AutoCalDir, t.ConfigName);
+                var configOrig = configPath + ".orig";
+                bool managesConfig = t.PristineConfigSha256 != null;
 
-                // 1. Check the exact v2.0 files BEFORE creating .orig, so .orig is never an already-patched
+                // 1. Check the exact supported files BEFORE creating .orig, so .orig is never an already-patched
                 //    file and an old .orig never overwrites a newer AutoCal.
-                CheckTargetAndBackup(exePath, exeOrig, PristineExeSha256, ExeName);
-                CheckTargetAndBackup(sensorPath, sensorOrig, PristineSensorSha256, SensorDllName);
+                CheckTargetAndBackup(exePath, exeOrig, t.PristineExeSha256, t.ExeName, t);
+                CheckTargetAndBackup(sensorPath, sensorOrig, t.PristineSensorSha256, SensorDllName, t);
+                if (managesConfig)
+                    CheckConfigAndBackup(configPath, configOrig, t);
 
                 // 2. Ensure pristine backups exist (never overwrite existing .orig)
-                if (!File.Exists(exeOrig))
-                {
-                    File.Copy(exePath, exeOrig, overwrite: false);
-                    report.Steps.Add("Created backup: " + ExeName + ".orig");
-                }
-                else
-                {
-                    report.Steps.Add("Using existing pristine backup: " + ExeName + ".orig");
-                }
+                BackUpOnce(exePath, exeOrig, t.ExeName, report);
+                BackUpOnce(sensorPath, sensorOrig, SensorDllName, report);
+                if (managesConfig)
+                    BackUpOnce(configPath, configOrig, t.ConfigName, report);
 
-                if (!File.Exists(sensorOrig))
-                {
-                    File.Copy(sensorPath, sensorOrig, overwrite: false);
-                    report.Steps.Add("Created backup: " + SensorDllName + ".orig");
-                }
-                else
-                {
-                    report.Steps.Add("Using existing pristine backup: " + SensorDllName + ".orig");
-                }
-
-                // 3. Stage ArgyllSensorBridge.dll (needed for metadata import when patching)
+                // 3. Stage ArgyllSensorBridge.dll and AutoCalWindowMask.dll (needed for metadata import when patching)
                 string bridgeSrc = typeof(ArgyllBridge).Assembly.Location;
                 string bridgeDst = Path.Combine(options.AutoCalDir, BridgeDllName);
+                string maskSrc = typeof(AutoCalWindowMask.TestPatternWindow).Assembly.Location;
+                string maskDst = Path.Combine(options.AutoCalDir, WindowMaskDllName);
+                bool needsMaskDll = t == AutoCalTarget.V13 && options.EnableScorpioWindows;
 
                 // 4. Patch both modules to temporary files FIRST so any failure leaves target files untouched
                 exeTmp = exePath + ".patch.tmp";
@@ -169,12 +249,15 @@ namespace JvcAutoCalBettererPatch
 
                 if (options.EnableScorpioWindows || options.EnableArgyllCms)
                 {
-                    PatchExe(exeOrig, exeTmp, bridgeSrc, options, report);
+                    if (t == AutoCalTarget.V13)
+                        PatchExeV13(exeOrig, exeTmp, bridgeSrc, maskSrc, options, report);
+                    else
+                        PatchExe(exeOrig, exeTmp, bridgeSrc, options, report);
                 }
                 else
                 {
                     File.Copy(exeOrig, exeTmp, overwrite: true);
-                    report.Steps.Add("No exe patches selected; staging pristine " + ExeName);
+                    report.Steps.Add("No exe patches selected; staging pristine " + t.ExeName);
                 }
 
                 if (options.EnableArgyllCms)
@@ -189,16 +272,26 @@ namespace JvcAutoCalBettererPatch
 
                 // 5. Commit all staged files
                 if (options.EnableArgyllCms)
-                {
-                    if (!string.Equals(Path.GetFullPath(bridgeSrc), Path.GetFullPath(bridgeDst), StringComparison.OrdinalIgnoreCase))
-                    {
-                        File.Copy(bridgeSrc, bridgeDst, overwrite: true);
-                        report.Steps.Add("Installed " + BridgeDllName);
-                    }
-                }
+                    InstallDll(bridgeSrc, bridgeDst, BridgeDllName, report);
+                if (needsMaskDll)
+                    InstallDll(maskSrc, maskDst, WindowMaskDllName, report);
 
                 File.Copy(exeTmp, exePath, overwrite: true);
                 File.Copy(sensorTmp, sensorPath, overwrite: true);
+
+                if (managesConfig)
+                {
+                    if (options.EnableArgyllCms)
+                    {
+                        File.WriteAllText(configPath, Net4Config, new UTF8Encoding(false));
+                        report.Steps.Add("Set " + t.ConfigName + " to start AutoCal 13 on .NET 4, which the ArgyllCMS bridge needs.");
+                    }
+                    else
+                    {
+                        File.Copy(configOrig, configPath, overwrite: true);
+                        report.Steps.Add("Kept JVC's original " + t.ConfigName + " (.NET 3.5).");
+                    }
+                }
 
                 report.Success = true;
             }
@@ -216,19 +309,52 @@ namespace JvcAutoCalBettererPatch
         }
 
         /// <summary>
-        /// Refuses to go on unless the backup (if any) is the exact official v2.0 file, and the installed
+        /// AutoCal 13 is built for .NET 3.5 (CLR 2), which cannot load the .NET 4 ArgyllCMS bridge. With this
+        /// config it starts on .NET 4 instead, which runs .NET 3.5 programs; v2.0 stays listed as a fallback.
+        /// </summary>
+        internal const string Net4Config =
+            "<?xml version=\"1.0\"?>\r\n" +
+            "<configuration>\r\n" +
+            "<startup useLegacyV2RuntimeActivationPolicy=\"true\">" +
+            "<supportedRuntime version=\"v4.0\" sku=\".NETFramework,Version=v4.6.2\"/>" +
+            "<supportedRuntime version=\"v2.0.50727\"/>" +
+            "</startup></configuration>\r\n";
+
+        private static void BackUpOnce(string path, string backup, string name, PatchReport report)
+        {
+            if (!File.Exists(backup))
+            {
+                File.Copy(path, backup, overwrite: false);
+                report.Steps.Add("Created backup: " + name + ".orig");
+            }
+            else
+            {
+                report.Steps.Add("Using existing pristine backup: " + name + ".orig");
+            }
+        }
+
+        private static void InstallDll(string src, string dst, string name, PatchReport report)
+        {
+            if (string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+                return;
+            File.Copy(src, dst, overwrite: true);
+            report.Steps.Add("Installed " + name);
+        }
+
+        /// <summary>
+        /// Refuses to go on unless the backup (if any) is the exact official file, and the installed
         /// file is either that same file or our own patch of it. Our patches keep the module MVID, so a
         /// matching MVID means "built from this exact JVC build"; a reinstalled or updated AutoCal has a
-        /// different one, and we must not overwrite it with the old v2.0 backup.
+        /// different one, and we must not overwrite it with the old backup.
         /// </summary>
-        private static void CheckTargetAndBackup(string target, string backup, string expectedSha256, string name)
+        private static void CheckTargetAndBackup(string target, string backup, string expectedSha256, string name, AutoCalTarget t)
         {
             if (File.Exists(backup))
             {
                 if (!HasSha256(backup, expectedSha256))
                     throw new InvalidOperationException(
-                        name + ".orig is not the official AutoCal 14 v2.0 file this patch was built for. " +
-                        "Reinstall AutoCal 14 v2.0, delete the .orig files, and patch again.");
+                        name + ".orig is not the official " + t.Name + " file this patch was built for. " +
+                        "Reinstall " + t.Name + ", delete the .orig files, and patch again.");
 
                 if (!File.Exists(target) || HasSha256(target, expectedSha256))
                     return;
@@ -237,15 +363,43 @@ namespace JvcAutoCalBettererPatch
                 if (targetMvid == null || targetMvid != ReadMvid(backup))
                     throw new InvalidOperationException(
                         name + " has changed since it was backed up (was AutoCal updated or reinstalled?). " +
-                        "Nothing was changed: the old v2.0 backup will not be copied over it. " +
-                        "This patch supports only AutoCal 14 v2.0.");
+                        "Nothing was changed: the old backup will not be copied over it. " +
+                        "This patch supports only " + string.Join(" and ", AutoCalTarget.All.Select(x => x.Name)) + ".");
                 return;
             }
 
             if (!HasSha256(target, expectedSha256))
                 throw new InvalidOperationException(
-                    name + " is not the official, unmodified AutoCal 14 v2.0 file, and there is no .orig backup. " +
-                    "This patch supports only that exact version: reinstall AutoCal 14 v2.0 first.");
+                    name + " is not the official, unmodified " + t.Name + " file, and there is no .orig backup. " +
+                    "This patch supports only that exact version: reinstall " + t.Name + " first.");
+        }
+
+        /// <summary>
+        /// The .exe.config is text, so there is no MVID to compare: the installed file must be JVC's original
+        /// or exactly the one this patcher writes, and any backup must be JVC's original.
+        /// </summary>
+        private static void CheckConfigAndBackup(string target, string backup, AutoCalTarget t)
+        {
+            var name = t.ConfigName;
+            if (File.Exists(backup) && !HasSha256(backup, t.PristineConfigSha256))
+                throw new InvalidOperationException(
+                    name + ".orig is not the official " + t.Name + " file. Reinstall " + t.Name +
+                    ", delete the .orig files, and patch again.");
+
+            if (!File.Exists(target))
+            {
+                if (File.Exists(backup)) return;
+                throw new InvalidOperationException(name + " is missing. Reinstall " + t.Name + " first.");
+            }
+
+            if (HasSha256(target, t.PristineConfigSha256))
+                return;
+            if (File.Exists(backup) && File.ReadAllText(target) == Net4Config)
+                return;
+
+            throw new InvalidOperationException(
+                name + " has been changed by something other than this patcher. Nothing was changed: " +
+                "reinstall " + t.Name + " (or put back its original " + name + ") and patch again.");
         }
 
         private static bool HasSha256(string path, string expected)
@@ -325,6 +479,141 @@ namespace JvcAutoCalBettererPatch
 
                 mod.Write(destTempPath);
             }
+        }
+
+        /// <summary>
+        /// AutoCal 13 v1.20. It has no measurement-window code, so this adds calls into AutoCalWindowMask.dll
+        /// at the places AutoCal 14 v2.0 calls its own setTestPatternMask/clrTestPatternMask: the meter
+        /// placement screen (SetItem) and the four measurement loops of DoCalib_LEO3_LD, the routine
+        /// AutoCal 13 runs for the NZ7/NZ8/NZ9.
+        /// </summary>
+        private static void PatchExeV13(string sourceOrigPath, string destTempPath, string bridgeDllPath,
+            string maskDllPath, PatchOptions options, PatchReport report)
+        {
+            var resolver = new AssemblyResolver();
+            resolver.PreSearchPaths.Add(Path.GetDirectoryName(sourceOrigPath));
+            var modCtx = new ModuleContext(resolver);
+            resolver.DefaultModuleContext = modCtx;
+
+            var bytes = File.ReadAllBytes(sourceOrigPath);
+            using (var mod = ModuleDefMD.Load(bytes, modCtx))
+            {
+                if (options.EnableScorpioWindows)
+                {
+                    using (var maskMod = ModuleDefMD.Load(File.ReadAllBytes(maskDllPath)))
+                    {
+                        var window = FindType(maskMod, "AutoCalWindowMask.TestPatternWindow");
+                        var mOnLoad = mod.Import(FindMethod(window, "OnSetItemLoad"));
+                        var mApply = mod.Import(FindMethod(window, "Apply"));
+                        var mClear = mod.Import(FindMethod(window, "Clear"));
+
+                        var setItem = FindType(mod, "AppCtrl.SetItem");
+                        var doCalib = FindType(mod, "AppCtrl.doCalib");
+
+                        // SetItem_Load: show the size choice and the window once AutoCal has put up its pattern,
+                        // before the meter-reading thread starts (AutoCal 14 does it at the same point).
+                        var load = FindMethod(setItem, "SetItem_Load");
+                        load.Body.SimplifyBranches();
+                        var ldftn = load.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldftn &&
+                            i.Operand is IMethod m && m.Name == "getMeasuredVal").ToList();
+                        if (ldftn.Count != 1)
+                            throw new InvalidOperationException($"Expected 1 sensor thread start in SetItem.SetItem_Load, found {ldftn.Count}.");
+                        int ldftnIdx = load.Body.Instructions.IndexOf(ldftn[0]);
+                        var threadStart = load.Body.Instructions[ldftnIdx - 2];
+                        if (threadStart.OpCode != OpCodes.Ldarg_0 || load.Body.Instructions[ldftnIdx - 1].OpCode != OpCodes.Ldarg_0)
+                            throw new InvalidOperationException("SetItem.SetItem_Load does not start its sensor thread the expected way.");
+                        InsertBefore(load.Body, threadStart, new[]
+                        {
+                            Instruction.Create(OpCodes.Ldarg_0),
+                            Instruction.Create(OpCodes.Call, mOnLoad)
+                        }, redirectBranches: true);
+                        load.Body.OptimizeBranches();
+                        report.Steps.Add("Patched SetItem.SetItem_Load (added the 100% / 25% / 10% window choice for NZ7/NZ8/NZ9, defaulting to 10%).");
+
+                        PrependCall(FindMethod(setItem, "SetItem_FormClosing"), mClear);
+                        report.Steps.Add("Patched SetItem.SetItem_FormClosing (back to a full-screen pattern).");
+
+                        PatchDoCalibLeo3Ld(FindMethod(doCalib, "DoCalib_LEO3_LD"), mApply, mClear, report);
+
+                        PrependCall(FindMethod(doCalib, "doCalib_FormClosing"), mClear);
+                        report.Steps.Add("Patched doCalib.doCalib_FormClosing (back to a full-screen pattern if calibration is stopped).");
+                    }
+                }
+
+                if (options.EnableArgyllCms)
+                {
+                    var selectItem = FindType(mod, "AppCtrl.SelectItem");
+                    AttachArgyllButtonToSelectItem(selectItem, mod, bridgeDllPath, report);
+                }
+
+                mod.Write(destTempPath);
+            }
+        }
+
+        /// <summary>
+        /// The four measurement loops of DoCalib_LEO3_LD, wrapped the way AutoCal 14 v2.0 wraps the same loops:
+        /// window on just before each loop, off just after it.
+        /// </summary>
+        private static void PatchDoCalibLeo3Ld(MethodDef method, IMethod apply, IMethod clear, PatchReport report)
+        {
+            method.Body.SimplifyBranches();
+            var instrs = method.Body.Instructions;
+
+            var logCalls = FindCallIndices(instrs, "logCalib_leo3");
+            var gammaCalls = FindCallIndices(instrs, "gammaCalib_leo3");
+            var colorCalls = FindCallIndices(instrs, "colorCalib_Leo3");
+
+            if (logCalls.Count != 2)
+                throw new InvalidOperationException($"Expected 2 logCalib_leo3 calls in DoCalib_LEO3_LD, found {logCalls.Count}.");
+            if (gammaCalls.Count != 1)
+                throw new InvalidOperationException($"Expected 1 gammaCalib_leo3 call in DoCalib_LEO3_LD, found {gammaCalls.Count}.");
+            if (colorCalls.Count != 1)
+                throw new InvalidOperationException($"Expected 1 colorCalib_Leo3 call in DoCalib_LEO3_LD, found {colorCalls.Count}.");
+
+            var loops = new List<(Instruction Start, Instruction After, string Label)>();
+
+            var (preStart, preAfter) = FindEnclosingForLoop(instrs, logCalls[0]);
+            loops.Add((preStart, preAfter, "pre-calibration log"));
+
+            // Gamma: for (colour) { for (step) { gammaCalib_leo3 } }, so wrap the outer loop.
+            var (gammaInner, _) = FindEnclosingForLoop(instrs, gammaCalls[0]);
+            var (gammaStart, gammaAfter) = FindEnclosingForLoop(instrs, instrs.IndexOf(gammaInner));
+            loops.Add((gammaStart, gammaAfter, "gamma"));
+
+            // Colour: for (LD current step) { for (colour) { colorCalib_Leo3 } }, so wrap the outer loop.
+            var (colorInner, _) = FindEnclosingForLoop(instrs, colorCalls[0]);
+            var (colorStart, colorAfter) = FindEnclosingForLoop(instrs, instrs.IndexOf(colorInner));
+            loops.Add((colorStart, colorAfter, "colour"));
+
+            var (postStart, postAfter) = FindEnclosingForLoop(instrs, logCalls[1]);
+            loops.Add((postStart, postAfter, "post-calibration log"));
+
+            foreach (var (start, after, label) in loops)
+            {
+                InsertBefore(method.Body, start, new[]
+                {
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Call, apply)
+                }, redirectBranches: true);
+                InsertBefore(method.Body, after, new[]
+                {
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Call, clear)
+                }, redirectBranches: false);
+                report.Steps.Add("Wrapped the " + label + " measurements in doCalib.DoCalib_LEO3_LD with the measurement window.");
+            }
+
+            method.Body.OptimizeBranches();
+        }
+
+        /// <summary>Puts "TestPatternWindow.Clear(this)" at the very start of an instance method.</summary>
+        private static void PrependCall(MethodDef method, IMethod callee)
+        {
+            method.Body.SimplifyBranches();
+            var instrs = method.Body.Instructions;
+            instrs.Insert(0, Instruction.Create(OpCodes.Call, callee));
+            instrs.Insert(0, Instruction.Create(OpCodes.Ldarg_0));
+            method.Body.OptimizeBranches();
         }
 
         private static void AttachArgyllButtonToSelectItem(

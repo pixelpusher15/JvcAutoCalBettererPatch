@@ -25,5 +25,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ArgyllSensorBridge\ArgyllSensorBridge.csproj" />
+    <ProjectReference Include="..\AutoCalWindowMask\AutoCalWindowMask.csproj" />
   </ItemGroup>
 </Project>

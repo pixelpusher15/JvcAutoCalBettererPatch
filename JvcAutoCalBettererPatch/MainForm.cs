@@ -38,7 +38,7 @@ namespace JvcAutoCalBettererPatch
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
 
-            Text = "JVC AutoCal Betterer Patch — NZ500/NZ700 10% Windows + ArgyllCMS";
+            Text = "JVC AutoCal Betterer Patch — 10% Windows (AutoCal 13 & 14) + ArgyllCMS";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(700, 560);
             ClientSize = new Size(720, 580);
@@ -104,7 +104,7 @@ namespace JvcAutoCalBettererPatch
             });
             headerPanel.Controls.Add(new Label
             {
-                Text = "One-time setup for NZ500/NZ700 10%–50% windows and in-AutoCal ArgyllCMS meter workflow",
+                Text = "One-time setup for 10% measurement windows (NZ500/NZ700 in AutoCal 14, NZ7/NZ8/NZ9 in AutoCal 13) and in-AutoCal ArgyllCMS",
                 ForeColor = Color.FromArgb(190, 206, 228),
                 Font = new Font("Segoe UI", 8.5f),
                 AutoSize = true,
@@ -115,7 +115,7 @@ namespace JvcAutoCalBettererPatch
             // Section 1: AutoCal Install Directory
             var grpDir = new GroupBox
             {
-                Text = "1. JVC Projector Calibration Software 14 v2.0 Folder",
+                Text = "1. JVC AutoCal Folder (Projector Calibration Software 14 v2.0 or 13 v1.20)",
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 Padding = new Padding(10, 6, 10, 8),
@@ -148,7 +148,7 @@ namespace JvcAutoCalBettererPatch
             // Section 2: Patches to Install
             var grpPatches = new GroupBox
             {
-                Text = "2. Features to Patch into AutoCal 14 v2.0",
+                Text = "2. Features to Patch into AutoCal",
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 Padding = new Padding(10, 8, 10, 10),
@@ -212,7 +212,7 @@ namespace JvcAutoCalBettererPatch
             var lblWorkflowHint = new Label
             {
                 Text = "How it works after patching:\n" +
-                       "  • Open JVC AutoCal 14 normally — on the Select Sensor screen you will see a new 'ArgyllCMS' button next to Spyder.\n" +
+                       "  • Open JVC AutoCal normally — on the Select Sensor screen you will see a new 'ArgyllCMS' button.\n" +
                        "  • Clicking 'ArgyllCMS' pops up a setup dialog for any ArgyllCMS meter (i1Display Pro, Calibrite, ColorMunki, i1Pro, etc.)\n" +
                        "    to choose your meter, mode (-e/-p/-a), .ccss/.ccmx correction, and observer. Settings are saved automatically.",
                 AutoSize = true,
@@ -258,7 +258,7 @@ namespace JvcAutoCalBettererPatch
 
             _btnApplyPatch = new Button
             {
-                Text = "Apply Patch to AutoCal 14 v2.0",
+                Text = "Apply Patch to AutoCal",
                 BackColor = Color.FromArgb(24, 114, 210),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
@@ -313,31 +313,50 @@ namespace JvcAutoCalBettererPatch
         {
             _txtAutoCalDir.Text = !string.IsNullOrEmpty(initialDir)
                 ? initialDir
-                : AutoCalPatcher.DefaultInstallDir;
+                : AutoCalPatcher.FindDefaultInstallDir();
             RefreshDirStatus();
             RefreshArgyllStatus();
-            Log("Ready. Click 'Apply Patch to AutoCal 14 v2.0' to set up 10% windows and ArgyllCMS.");
+            Log("Ready. Click '" + _btnApplyPatch.Text + "' to set up 10% windows and ArgyllCMS.");
         }
 
         private void RefreshDirStatus()
         {
             var dir = _txtAutoCalDir.Text.Trim();
-            if (AutoCalPatcher.IsValidAutoCalDir(dir))
+            var target = AutoCalTarget.Detect(dir);
+            if (target != null && AutoCalPatcher.IsValidAutoCalDir(dir))
             {
                 bool hasBak = AutoCalPatcher.HasBackups(dir);
                 _lblDirStatus.Text = hasBak
-                    ? "Valid AutoCal 14 v2.0 detected (original .orig backups present — safe to re-patch or restore)."
-                    : "Valid AutoCal 14 v2.0 detected (automatic .orig backups will be created before patching).";
+                    ? "Valid " + target.Name + " detected (original .orig backups present — safe to re-patch or restore)."
+                    : "Valid " + target.Name + " detected (automatic .orig backups will be created before patching).";
                 _lblDirStatus.ForeColor = Color.DarkGreen;
                 _btnRestore.Enabled = hasBak;
             }
             else
             {
-                _lblDirStatus.Text = "AutoCal 14 v2.0 not found in this folder. Click Browse to locate Projector Calibration Software 14.exe.";
+                _lblDirStatus.Text = "No supported AutoCal in this folder. Click Browse to locate Projector Calibration Software 14.exe (v2.0) or 13.exe (v1.20).";
                 _lblDirStatus.ForeColor = Color.Firebrick;
                 _btnRestore.Enabled = false;
             }
+            ApplyTargetText(target);
             RefreshArgyllStatus();
+        }
+
+        /// <summary>Names the AutoCal version and its projectors in the window's labels.</summary>
+        private void ApplyTargetText(AutoCalTarget target)
+        {
+            if (_chkScorpioWindows == null || _chkUnlockAllModes == null || _chkEnableArgyll == null || _btnApplyPatch == null)
+                return;
+            bool v13 = target == AutoCalTarget.V13;
+            _chkScorpioWindows.Text = v13
+                ? "Add 10% / 25% test pattern windows for NZ7, NZ8 && NZ9 (AutoCal 14's window mask, DD registers 304–311)"
+                : "Enable 10%–50% test pattern windows on NZ500 && NZ700 (unlocks DD mask registers 304–311)";
+            // AutoCal 13 gets AutoCal 14's selector, which it always shows; this option is AutoCal 14 only.
+            _chkUnlockAllModes.Visible = !v13;
+            _chkEnableArgyll.Text = v13
+                ? "Enable ArgyllCMS meter workflow inside AutoCal (also switches AutoCal 13 from .NET 3.5 to .NET 4)"
+                : "Enable ArgyllCMS meter workflow inside AutoCal (prompts for meter, mode && .ccss/.ccmx on sensor select)";
+            _btnApplyPatch.Text = target == null ? "Apply Patch to AutoCal" : "Apply Patch to " + target.Name;
         }
 
         private string GetTargetArgyllDir() => Path.Combine(_txtAutoCalDir.Text.Trim(), "ArgyllCMS");
@@ -368,7 +387,7 @@ namespace JvcAutoCalBettererPatch
         {
             using (var dlg = new FolderBrowserDialog())
             {
-                dlg.Description = "Select JVC Projector Calibration Software 14 v2.0 folder";
+                dlg.Description = "Select the JVC Projector Calibration Software 14 v2.0 or 13 v1.20 folder";
                 if (Directory.Exists(_txtAutoCalDir.Text))
                     dlg.SelectedPath = _txtAutoCalDir.Text;
                 if (dlg.ShowDialog(this) == DialogResult.OK)
@@ -388,7 +407,7 @@ namespace JvcAutoCalBettererPatch
             var dir = _txtAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
-                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 or 13 v1.20 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (!EnsureWritableOrElevate(dir)) return;
@@ -428,7 +447,7 @@ namespace JvcAutoCalBettererPatch
             var dir = _txtAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
-                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 or 13 v1.20 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (!EnsureWritableOrElevate(dir)) return;
@@ -467,11 +486,14 @@ namespace JvcAutoCalBettererPatch
                     RefreshArgyllStatus();
                     Log("PATCH COMPLETE!");
 
-                    string msg = "JVC AutoCal 14 v2.0 has been patched successfully!\n\nNext steps inside AutoCal 14:";
+                    var target = AutoCalTarget.Detect(dir);
+                    string msg = "JVC " + target.Name + " has been patched successfully!\n\nNext steps inside AutoCal:";
                     if (_chkEnableArgyll.Checked)
-                        msg += "\n• On the Sensor screen, click the new 'ArgyllCMS' button (next to Spyder) to pick your meter, mode, and .ccss/.ccmx correction.";
+                        msg += "\n• On the Sensor screen, click the new 'ArgyllCMS' button to pick your meter, mode, and .ccss/.ccmx correction.";
                     if (_chkScorpioWindows.Checked)
-                        msg += "\n• On the Placement screen, choose your window size (defaults to 10%).";
+                        msg += target == AutoCalTarget.V13
+                            ? "\n• On the Install the Sensor screen (NZ7/NZ8/NZ9), choose the window size: 10% (default), 25% or 100%. Aim the meter at the window shown."
+                            : "\n• On the Placement screen, choose your window size (defaults to 10%).";
 
                     MessageBox.Show(this, msg, "Patch Succeeded", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
@@ -499,7 +521,7 @@ namespace JvcAutoCalBettererPatch
             if (!EnsureWritableOrElevate(dir)) return;
 
             var confirm = MessageBox.Show(this,
-                "Restore original unpatched AutoCal 14 v2.0 files from .orig backups?",
+                "Restore the original, unpatched AutoCal files from the .orig backups?",
                 "Confirm Restore", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (confirm != DialogResult.Yes) return;
 
@@ -509,7 +531,7 @@ namespace JvcAutoCalBettererPatch
             if (report.Success)
             {
                 RefreshDirStatus();
-                MessageBox.Show(this, "Original AutoCal 14 v2.0 files have been restored.", "Restore Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "The original AutoCal files have been restored.", "Restore Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             else
             {

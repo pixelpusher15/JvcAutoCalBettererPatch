@@ -1,25 +1,28 @@
 # JVC AutoCal Betterer Patch
 
-One-time patcher for **JVC Projector Calibration Software 14 v2.0** that:
-1. Unlocks **10%–50% test-pattern calibration windows** on the **JVC DLA-NZ500 & DLA-NZ700** (and across all calibration modes: Gamma, Color, Gamma+Color, Log — defaulting to **10%**).
-2. Adds a dedicated **`ArgyllCMS`** button right next to `Spyder` on AutoCal's **Select Sensor** screen. Clicking it opens a meter setup dialog right inside AutoCal for **any ArgyllCMS-supported meter** (`i1Display Pro`, `Calibrite Display Plus HL`, `ColorMunki`, `i1Pro2/3`, `SpyderX/X2`, etc.) — auto-detecting connected meters and letting you configure mode (`-e/-p/-a`), `.ccss`/`.ccmx` correction, CIE observer, high-res mode, and live **Test Reading**.
+One-time patcher for **JVC Projector Calibration Software 14 v2.0** and **13 v1.20** that:
+1. Adds **10% test-pattern calibration windows**:
+   - **AutoCal 14 v2.0:** unlocks the 10%–50% windows on the **DLA-NZ500 & DLA-NZ700**, across all calibration modes (Gamma, Color, Gamma+Color, Log), defaulting to **10%**.
+   - **AutoCal 13 v1.20:** adds AutoCal 14's window choice (**10%**, 25%, 100%) for the **DLA-NZ7, NZ8 & NZ9** (RS2100/RS3100/RS4100). See [AutoCal 13](#autocal-13-v120-nz7--nz8--nz9).
+2. Adds a dedicated **`ArgyllCMS`** button on AutoCal's **Select Sensor** screen. Clicking it opens a meter setup dialog right inside AutoCal for **any ArgyllCMS-supported meter** (`i1Display Pro`, `Calibrite Display Plus HL`, `ColorMunki`, `i1Pro2/3`, `SpyderX/X2`, etc.) — auto-detecting connected meters and letting you configure mode (`-e/-p/-a`), `.ccss`/`.ccmx` correction, CIE observer, high-res mode, and live **Test Reading**.
 3. Installs **ArgyllCMS automatically** (copies a bundled `ArgyllCMS\` folder next to `JvcAutoCalBettererPatch.exe` if present, or downloads the official Windows release from `argyllcms.com` automatically — no manual ArgyllCMS install required).
 
 ## How to Use
 
 1. Run `JvcAutoCalBettererPatch.exe`.
-2. Confirm your AutoCal 14 v2.0 folder (auto-detected) and checkboxes, then click **Apply Patch to AutoCal 14 v2.0** (automatic `.orig` backups are created before modifying anything).
-3. Launch JVC AutoCal 14 normally:
-   - On the **Select Sensor** screen, click the new **`ArgyllCMS`** button (next to `Spyder`).
+2. Confirm your AutoCal folder (auto-detected: 14 v2.0 first, then 13 v1.20) and checkboxes, then click **Apply Patch** (automatic `.orig` backups are created before modifying anything).
+3. Launch JVC AutoCal normally:
+   - On the **Select Sensor** screen, click the new **`ArgyllCMS`** button.
    - In the **ArgyllCMS Meter Settings** dialog that pops up, pick your detected meter, mode (`Emissive / Screen -e` for 10% windows), `.ccss`/`.ccmx` correction file, and observer — then click **Connect Meter** (your choices are automatically saved in `%LocalAppData%\JvcAutoCalBettererPatch\argyll_config.json` for next time).
    - On the **Sensor Placement** screen, choose your preferred window size (defaults to **10%**).
 4. Click **Restore Original AutoCal** in the patcher at any time to restore the original JVC binaries byte-for-byte.
 
 ## Sharing / Distribution
 
-Keep these three files together in the same folder (or zip):
+Keep these four files together in the same folder (or zip):
 - `JvcAutoCalBettererPatch.exe`
 - `ArgyllSensorBridge.dll`
+- `AutoCalWindowMask.dll`
 - `dnlib.dll`
 
 (Optionally include an `ArgyllCMS\` subfolder containing `spotread.exe` for offline use; otherwise the patcher downloads ArgyllCMS automatically from `argyllcms.com`.)
@@ -28,3 +31,17 @@ Keep these three files together in the same folder (or zip):
 
 - **HID colorimeters** (`i1Display Pro`, `ColorMunki Display`, `Calibrite Display Plus HL`, `SpyderX`, `SpyderX2`): Plug-and-play on Windows — no driver installation required.
 - **Spectrometers** (`i1Pro2`, `i1Pro3`, `ColorMunki Photo`): Require the ArgyllCMS USB driver (extracted into `<AutoCalDir>\ArgyllCMS\usb\`).
+
+## AutoCal 13 v1.20 (NZ7 / NZ8 / NZ9)
+
+AutoCal 13 has no window option at all. AutoCal 14 added one, built on a window mask in the projector's LEO3 video chip: AutoCal writes the window's corners to DD registers 304–311 through the same `setDDRegister_leo3` command AutoCal 13 already has. These registers were found independently by an NZ7 owner, and NZ7-series owners already use them for windowed measurements.
+
+What the patch adds to AutoCal 13:
+- **Install the Sensor screen:** AutoCal 14's window-size box (100% / 25% / **10%**, default 10%), in the same place. The window appears on the projector straight away so you can aim the meter at it.
+- **Calibration:** the chosen window is turned on around each measurement loop (pre-calibration log, gamma, colour, post-calibration log), exactly where AutoCal 14 does it, and turned off after each loop and whenever the calibration screen closes. The register values are AutoCal 14 v2.0's, unchanged.
+- Only the NZ7, NZ8 and NZ9 get the window (AutoCal 13's laser LEO3 models). Other projectors are unaffected.
+- The window code lives in `AutoCalWindowMask.dll`, which targets .NET 3.5 like AutoCal 13 itself.
+
+**ArgyllCMS on AutoCal 13:** AutoCal 13 runs on .NET 3.5, and the ArgyllCMS bridge needs .NET 4. With ArgyllCMS enabled, the patcher rewrites `Projector Calibration Software 13.exe.config` so AutoCal 13 starts on .NET 4 (its original config is backed up as `.orig` and restored by **Restore Original AutoCal** or by patching again with ArgyllCMS unticked). With only the window patch, AutoCal 13 keeps running on .NET 3.5 as JVC shipped it.
+
+**Not yet tested on a projector.** The patch has been checked on a copy of AutoCal 13 v1.20 (decompiled output compared with AutoCal 14's, helper tested against a stand-in for AutoCal, both screens rendered, and patched AutoCal 13 started on .NET 3.5 and .NET 4), but no NZ7/NZ8/NZ9 has run it yet. If the window does not appear, pick **100%** on the Install the Sensor screen to calibrate full-screen as before, and please report it.

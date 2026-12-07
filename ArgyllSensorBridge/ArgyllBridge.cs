@@ -48,9 +48,24 @@ namespace ArgyllSensorBridge
                 if (nativeI1Pro != null)
                     nativeI1Pro.MouseDown += (s, e) => ReleaseForNativeI1Pro(selectItemForm);
 
-                const int tileX = 485;
-                const int tileY = 321;
+                int tileX = 485;
+                int tileY = 321;
                 const int tileSize = 80;
+                int labelWidth = 190;
+                string subText = "i1Display Pro / Calibrite\ni1Pro / Any Argyll Meter";
+
+                // AutoCal 13 has no SpyderPRO tile: its row is SpyderX, SpyderX2, i1Pro, 100 px apart.
+                // Take the next slot after i1Pro, with labels narrow enough to clear i1Pro's.
+                bool hasSpyderPro = selectItemForm.GetType().GetField("icon6PRO",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) != null;
+                if (!hasSpyderPro && nativeI1Pro != null)
+                {
+                    tileX = nativeI1Pro.Left + 100;
+                    tileY = nativeI1Pro.Top;
+                    labelWidth = 120;
+                    subText = "i1Display Pro\nAny Argyll Meter";
+                }
+                int labelX = tileX + tileSize / 2 - labelWidth / 2;
 
                 var lblName = new Label
                 {
@@ -60,20 +75,20 @@ namespace ArgyllSensorBridge
                     BackColor = Color.Transparent,
                     Font = new Font("Arial", 12f, FontStyle.Bold),
                     TextAlign = ContentAlignment.MiddleCenter,
-                    Size = new Size(190, 25),
-                    Location = new Point(tileX - 55, tileY - 31)
+                    Size = new Size(labelWidth, 25),
+                    Location = new Point(labelX, tileY - 31)
                 };
 
                 var lblSub = new Label
                 {
                     Name = "argyll_sub",
-                    Text = "i1Display Pro / Calibrite\ni1Pro / Any Argyll Meter",
+                    Text = subText,
                     ForeColor = Color.FromArgb(185, 200, 220),
                     BackColor = Color.Transparent,
                     Font = new Font("Segoe UI", 8.5f, FontStyle.Regular),
                     TextAlign = ContentAlignment.TopCenter,
-                    Size = new Size(190, 38),
-                    Location = new Point(tileX - 55, tileY + tileSize + 8)
+                    Size = new Size(labelWidth, 38),
+                    Location = new Point(labelX, tileY + tileSize + 8)
                 };
 
                 var imgNormal = CreateArgyllTileBitmap(tileSize, hovered: false);
