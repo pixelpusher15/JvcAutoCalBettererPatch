@@ -4,7 +4,7 @@ One-time patcher for **JVC Projector Calibration Software 14 v2.0** and **13 v1.
 1. Adds **10% test-pattern calibration windows**:
    - **AutoCal 14 v2.0:** unlocks the 10%–50% windows on the **DLA-NZ500 & DLA-NZ700**, across all calibration modes (Gamma, Color, Gamma+Color, Log), defaulting to **10%**.
    - **AutoCal 13 v1.20:** adds AutoCal 14's window choice (**10%**, 25%, 100%) for the **DLA-NZ7, NZ8 & NZ9** (RS2100/RS3100/RS4100). See [AutoCal 13](#autocal-13-v120-nz7--nz8--nz9).
-2. Adds a dedicated **`ArgyllCMS`** button on AutoCal's **Select Sensor** screen. Clicking it opens a meter setup dialog right inside AutoCal for **any ArgyllCMS-supported meter** (`i1Display Pro`, `Calibrite Display Plus HL`, `ColorMunki`, `i1Pro2/3`, `SpyderX/X2`, etc.) — auto-detecting connected meters and letting you configure mode (`-e/-p/-a`), `.ccss`/`.ccmx` correction, CIE observer, high-res mode, and live **Test Reading**.
+2. Adds a dedicated **`ArgyllCMS`** button on AutoCal's **Select Sensor** screen. Clicking it opens a meter setup dialog right inside AutoCal for **any ArgyllCMS-supported meter** (`i1Display Pro`, `Calibrite Display Plus HL`, `ColorMunki`, `i1Pro2/3`, `SpyderX/X2`, JETI, Klein, etc.) — auto-detecting connected meters and letting you pick the reading mode (defaults to **Projector**), a meter correction from a list (**JVC DLA-NZ500 / NZ700 / NZ900** `.ccss` corrections are bundled), CIE observer and high-res mode. **Test Reading** puts 100% white on the projector, takes one reading and removes the pattern again.
 3. Installs **ArgyllCMS automatically** (copies a bundled `ArgyllCMS\` folder next to `JvcAutoCalBettererPatch.exe` if present, or downloads the official Windows release from `argyllcms.com` automatically — no manual ArgyllCMS install required).
 
 ## How to Use
@@ -13,7 +13,7 @@ One-time patcher for **JVC Projector Calibration Software 14 v2.0** and **13 v1.
 2. Confirm your AutoCal folder (auto-detected: 14 v2.0 first, then 13 v1.20) and checkboxes, then click **Apply Patch** (automatic `.orig` backups are created before modifying anything).
 3. Launch JVC AutoCal normally:
    - On the **Select Sensor** screen, click the new **`ArgyllCMS`** button.
-   - In the **ArgyllCMS Meter Settings** dialog that pops up, pick your detected meter, mode (`Emissive / Screen -e` for 10% windows), `.ccss`/`.ccmx` correction file, and observer — then click **Connect Meter** (your choices are automatically saved in `%LocalAppData%\JvcAutoCalBettererPatch\argyll_config.json` for next time).
+   - In the **ArgyllCMS Meter Settings** dialog that pops up, pick your detected meter, reading mode, and the correction for your projector (or **Load CCSS...** to load a different `.ccss`/`.ccmx`; **Open CCSS folder** opens `%LocalAppData%\JvcAutoCalBettererPatch\Corrections`, where the corrections are stored, and any file you copy there shows up in the list) — then click **Connect Meter** (your choices are automatically saved in `%LocalAppData%\JvcAutoCalBettererPatchrgyll_config.json` for next time).
    - On the **Sensor Placement** screen, choose your preferred window size (defaults to **10%**).
 4. Click **Restore Original AutoCal** in the patcher at any time to restore the original JVC binaries byte-for-byte.
 
@@ -31,6 +31,14 @@ Keep these four files together in the same folder (or zip):
 
 - **HID colorimeters** (`i1Display Pro`, `ColorMunki Display`, `Calibrite Display Plus HL`, `SpyderX`, `SpyderX2`): Plug-and-play on Windows — no driver installation required.
 - **Spectrometers** (`i1Pro2`, `i1Pro3`, `ColorMunki Photo`): Require the ArgyllCMS USB driver (extracted into `<AutoCalDir>\ArgyllCMS\usb\`).
+- **JETI** (`specbos 1201/1211`, `spectraval 1501/1511`) and **Klein** (`K10`, `K10-A`): Connect as a COM port through the FTDI serial (VCP) driver, not the ArgyllCMS USB driver.
+
+## Notes on Meter Types
+
+- **Spectrometers** (JETI, i1Pro, ColorMunki Photo) measure the spectrum directly, so the dialog turns off the correction and display type for them.
+- **Klein** meters take `.ccmx` correction matrices, not `.ccss`, so only `.ccmx` files are offered (none are bundled).
+- If spotread refuses an option for your meter (no projector/telephoto mode, a correction or display type it can't use), the bridge restarts it without that option and tells you. **Test Reading** also updates the dialog to match. Projector mode falls back to Display mode, which gives the same absolute readings.
+- Meters with a **white calibration tile** (i1Pro, ColorMunki): after the tile calibration, a second prompt asks you to put the meter back in its measuring position before the next reading. This happens at startup and whenever the meter asks to recalibrate mid-run.
 
 ## AutoCal 13 v1.20 (NZ7 / NZ8 / NZ9)
 

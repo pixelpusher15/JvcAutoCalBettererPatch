@@ -17,4 +17,9 @@
     <Reference Include="System.Drawing" />
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Bundled meter corrections, unpacked to %LocalAppData%\JvcAutoCalBettererPatch\Corrections at runtime. -->
+    <EmbeddedResource Include="Corrections\*.ccss;Corrections\*.ccmx" LogicalName="Corrections/%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

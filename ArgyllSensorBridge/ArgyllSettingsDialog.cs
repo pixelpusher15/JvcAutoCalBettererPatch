@@ -1,8 +1,10 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -10,27 +12,47 @@ namespace ArgyllSensorBridge
 {
     /// <summary>
     /// Modal dialog shown inside JVC AutoCal's workflow when the user clicks the dedicated ArgyllCMS button.
-    /// Supports i1Display Pro, Calibrite Display Plus HL, ColorMunki, i1Pro2/3, SpyderX/X2, and any ArgyllCMS meter.
+    /// Supports i1Display Pro, Calibrite Display Plus HL, ColorMunki, i1Pro2/3, SpyderX/X2, JETI, Klein, and any ArgyllCMS meter.
     /// </summary>
     public sealed class ArgyllSettingsDialog : Form
     {
+        private const int LabelWidth = 120;
+        private const int FieldWidth = 380;
+        private const int SideWidth = 104;
+
+        private const string ColorimeterNote =
+            "Corrections are for colorimeters (i1Display Pro, Calibrite, SpyderX); pick the one for your projector. " +
+            "Display type is only used when no correction is picked.";
+        private const string SpectrometerNote =
+            "This meter is a spectrometer (JETI, i1Pro, ColorMunki): it measures the light's spectrum directly, " +
+            "so it doesn't use a correction or display type.";
+        private const string KleinNote =
+            "Klein meters take .ccmx correction matrices, not .ccss. Load one made for your projector, or leave None.";
+
         private readonly ArgyllConfig _initialConfig;
         private volatile SpotreadSession _activeTestSession;
+
+        // Meter name for each port value ("0" = Auto, the meter on port 1), from the last scan
+        private readonly System.Collections.Generic.Dictionary<string, string> _portNames =
+            new System.Collections.Generic.Dictionary<string, string>();
+        // The correction the user picked; kept while a meter that can't use it is selected
+        private string _userCorrection = "";
+        private bool _suppressCorrectionEvents;
+        private Label _lblCorrNote;
 
         private ComboBox _cmbPort;
         private Button _btnRefreshMeters;
         private ComboBox _cmbMode;
-        private ComboBox _cmbObserver;
-        private TextBox _txtCorrection;
+        private ComboBox _cmbCorrection;
         private Button _btnBrowseCorrection;
-        private Button _btnClearCorrection;
         private ComboBox _cmbDisplayType;
+        private ComboBox _cmbObserver;
+        private NumericUpDown _numYScale;
         private CheckBox _chkHighRes;
         private CheckBox _chkDisableAutoCal;
         private CheckBox _chkNonAdaptive;
         private CheckBox _chkEnableLog;
         private TextBox _txtExtraArgs;
-        private NumericUpDown _numYScale;
         private Label _lblStatus;
 
         private Button _btnTest;
@@ -57,9 +79,12 @@ namespace ArgyllSensorBridge
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(645, 470);
             Font = new Font("Segoe UI", 9f);
             BackColor = Color.FromArgb(246, 248, 250);
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
             BuildUi();
             LoadFromConfig(_initialConfig);
@@ -71,15 +96,12 @@ namespace ArgyllSensorBridge
         {
             var root = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
-                RowCount = 4,
-                Padding = new Padding(14, 10, 14, 12)
+                Padding = new Padding(14, 12, 14, 12)
             };
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
             // Header
             var hdr = new Panel
@@ -87,7 +109,7 @@ namespace ArgyllSensorBridge
                 Dock = DockStyle.Fill,
                 Height = 50,
                 BackColor = Color.FromArgb(24, 34, 52),
-                Margin = new Padding(0, 0, 0, 8)
+                Margin = new Padding(0, 0, 0, 10)
             };
             hdr.Controls.Add(new Label
             {
@@ -99,96 +121,94 @@ namespace ArgyllSensorBridge
             });
             hdr.Controls.Add(new Label
             {
-                Text = "Supports i1Display Pro, Calibrite, ColorMunki, i1Pro2/3, SpyderX/X2, and all ArgyllCMS instruments",
+                Text = "i1Display Pro, Calibrite, SpyderX, i1Pro, JETI, Klein and any other ArgyllCMS meter",
                 ForeColor = Color.FromArgb(190, 206, 228),
                 Font = new Font("Segoe UI", 8.5f),
                 AutoSize = true,
                 Location = new Point(13, 28)
             });
-            root.Controls.Add(hdr, 0, 0);
+            root.Controls.Add(hdr);
 
-            // Settings grid
-            var grp = new GroupBox
-            {
-                Text = "Instrument && Calibration Options (spotread)",
-                Dock = DockStyle.Fill,
-                Padding = new Padding(10, 8, 10, 8)
-            };
-
-            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, AutoSize = true };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58f));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
-
-            int r = 0;
-
-            // Row 0: Instrument Port + Refresh
-            grid.Controls.Add(MakeLabel("Instrument (-c):"), 0, r);
-            _cmbPort = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-            grid.Controls.Add(_cmbPort, 1, r);
-            grid.SetColumnSpan(_cmbPort, 2);
-            _btnRefreshMeters = new Button { Text = "Refresh Meters", AutoSize = true, Anchor = AnchorStyles.Right, Padding = new Padding(6, 1, 6, 1) };
+            // Meter
+            var meter = NewSection("Meter", out var meterGrid);
+            _cmbPort = NewCombo();
+            _btnRefreshMeters = NewSideButton("Refresh");
             _btnRefreshMeters.Click += (s, e) => RefreshMetersAsync();
-            grid.Controls.Add(_btnRefreshMeters, 3, r);
-            r++;
+            _cmbPort.SelectedIndexChanged += (s, e) => ApplyMeterKind();
+            AddRow(meterGrid, "Meter", _cmbPort, _btnRefreshMeters);
 
-            // Row 1: Measurement Mode + Observer
-            grid.Controls.Add(MakeLabel("Mode:"), 0, r);
-            _cmbMode = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cmbMode = NewCombo();
             _cmbMode.Items.AddRange(new object[]
             {
-                new ComboItem("Emissive / Screen (-e) [Recommended for 10% window]", "e"),
-                new ComboItem("Projector / Telephoto (-p)", "p"),
-                new ComboItem("Ambient / Facing Lens (-a)", "a")
+                new ComboItem("Projector", "p"),
+                new ComboItem("Display / screen", "e"),
+                new ComboItem("Ambient light", "a")
             });
-            grid.Controls.Add(_cmbMode, 1, r);
+            AddRow(meterGrid, "Reading mode", _cmbMode);
+            root.Controls.Add(meter);
 
-            grid.Controls.Add(MakeLabel("Observer (-Q):"), 2, r);
-            _cmbObserver = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+            // Correction
+            var corr = NewSection("Correction", out var corrGrid);
+            _cmbCorrection = NewCombo();
+            _cmbCorrection.DropDownWidth = FieldWidth + 60;
+            _cmbCorrection.SelectedIndexChanged += (s, e) =>
+            {
+                if (!_suppressCorrectionEvents && _cmbCorrection.Enabled)
+                    _userCorrection = GetComboValue(_cmbCorrection, "");
+                UpdateDisplayTypeEnabled();
+            };
+            _btnBrowseCorrection = NewSideButton("Load CCSS...");
+            new ToolTip().SetToolTip(_btnBrowseCorrection, "Load a different .ccss (or .ccmx) correction file from your PC.");
+            _btnBrowseCorrection.Click += BtnBrowseCorrection_Click;
+            AddRow(corrGrid, "Correction", _cmbCorrection, _btnBrowseCorrection);
+
+            _cmbDisplayType = NewCombo();
+            _cmbDisplayType.Items.AddRange(new object[]
+            {
+                new ComboItem("Auto (meter default)", ""),
+                new ComboItem("LCD / LCoS (non-refresh)", "l"),
+                new ComboItem("CRT / DLP (refresh)", "c")
+            });
+            AddRow(corrGrid, "Display type", _cmbDisplayType);
+
+            _lblCorrNote = new Label
+            {
+                Text = ColorimeterNote,
+                AutoSize = true,
+                MaximumSize = new Size(LabelWidth + FieldWidth, 0),
+                ForeColor = Color.DimGray,
+                Font = new Font("Segoe UI", 8f),
+                Margin = new Padding(3, 4, 3, 0)
+            };
+            corrGrid.Controls.Add(_lblCorrNote);
+            corrGrid.SetColumnSpan(_lblCorrNote, 2);
+            var openFolder = new LinkLabel
+            {
+                Text = "Open CCSS folder",
+                AutoSize = true,
+                Anchor = AnchorStyles.Right | AnchorStyles.Top,
+                Font = new Font("Segoe UI", 8f),
+                Margin = new Padding(3, 4, 3, 0)
+            };
+            new ToolTip().SetToolTip(openFolder, "Opens the folder where the correction files are stored. Copy your own .ccss files there and they appear in the Correction list.");
+            openFolder.LinkClicked += (s, e) => OpenCorrectionsFolder();
+            corrGrid.Controls.Add(openFolder);
+            root.Controls.Add(corr);
+
+            // Advanced
+            var adv = NewSection("Advanced", out var advGrid);
+            _cmbObserver = NewCombo();
             _cmbObserver.Items.AddRange(new object[]
             {
-                new ComboItem("CIE 1931 2° (Default)", "1931_2"),
+                new ComboItem("CIE 1931 2° (standard)", "1931_2"),
                 new ComboItem("CIE 1964 10°", "1964_10"),
                 new ComboItem("CIE 2015 2°", "2015_2"),
                 new ComboItem("CIE 2015 10°", "2015_10"),
                 new ComboItem("Stiles & Burch 1955 2°", "1955_2"),
                 new ComboItem("Judd & Vos 1978 2°", "1978_2")
             });
-            grid.Controls.Add(_cmbObserver, 3, r);
-            r++;
+            AddRow(advGrid, "Observer", _cmbObserver);
 
-            // Row 2: Correction (.ccss / .ccmx)
-            grid.Controls.Add(MakeLabel("Correction (-X):"), 0, r);
-            var corrPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, Margin = new Padding(0) };
-            corrPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            corrPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            corrPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _txtCorrection = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 4, 2) };
-            _txtCorrection.TextChanged += (s, e) => _cmbDisplayType.Enabled = string.IsNullOrWhiteSpace(_txtCorrection.Text);
-            _btnBrowseCorrection = new Button { Text = "Browse...", AutoSize = true, Padding = new Padding(5, 1, 5, 1) };
-            _btnBrowseCorrection.Click += BtnBrowseCorrection_Click;
-            _btnClearCorrection = new Button { Text = "Clear", AutoSize = true, Padding = new Padding(5, 1, 5, 1) };
-            _btnClearCorrection.Click += (s, e) => _txtCorrection.Text = "";
-            corrPanel.Controls.Add(_txtCorrection, 0, 0);
-            corrPanel.Controls.Add(_btnBrowseCorrection, 1, 0);
-            corrPanel.Controls.Add(_btnClearCorrection, 2, 0);
-            grid.Controls.Add(corrPanel, 1, r);
-            grid.SetColumnSpan(corrPanel, 3);
-            r++;
-
-            // Row 3: Display Type (-y) + XYZ Scale
-            grid.Controls.Add(MakeLabel("Display Type (-y):"), 0, r);
-            _cmbDisplayType = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-            _cmbDisplayType.Items.AddRange(new object[]
-            {
-                new ComboItem("Auto / Instrument Default (Recommended)", ""),
-                new ComboItem("Non-refresh / LCD / LCoS (-y l)", "l"),
-                new ComboItem("Refresh / CRT / DLP (-y c)", "c")
-            });
-            grid.Controls.Add(_cmbDisplayType, 1, r);
-
-            grid.Controls.Add(MakeLabel("XYZ Scale:"), 2, r);
             _numYScale = new NumericUpDown
             {
                 DecimalPlaces = 2,
@@ -196,65 +216,44 @@ namespace ArgyllSensorBridge
                 Maximum = 1000M,
                 Increment = 0.1M,
                 Value = 1.00M,
-                Width = 80
+                Width = 80,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(3, 3, 3, 3)
             };
-            grid.Controls.Add(_numYScale, 3, r);
-            r++;
+            AddRow(advGrid, "Luminance scale", _numYScale);
 
-            // Row 4: Flags
-            var flagsPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 4, 0, 2) };
-            _chkHighRes = new CheckBox { Text = "High-Res Spectral (-H)", AutoSize = true, Margin = new Padding(0, 2, 12, 2) };
-            _chkDisableAutoCal = new CheckBox { Text = "Skip Auto-Cal (-N)", AutoSize = true, Margin = new Padding(0, 2, 12, 2) };
-            _chkNonAdaptive = new CheckBox { Text = "Non-Adaptive (-Y A)", AutoSize = true, Margin = new Padding(0, 2, 12, 2) };
-            _chkEnableLog = new CheckBox { Text = "Debug Log", Checked = true, AutoSize = true, Margin = new Padding(0, 2, 0, 2) };
-            flagsPanel.Controls.AddRange(new Control[] { _chkHighRes, _chkDisableAutoCal, _chkNonAdaptive, _chkEnableLog });
-            grid.Controls.Add(flagsPanel, 0, r);
-            grid.SetColumnSpan(flagsPanel, 4);
-            r++;
+            var flags = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 4, 0, 2), WrapContents = true, MaximumSize = new Size(FieldWidth + 10, 0) };
+            _chkHighRes = NewCheck("High-resolution spectral");
+            _chkDisableAutoCal = NewCheck("Skip meter self-calibration");
+            _chkNonAdaptive = NewCheck("Fixed integration time");
+            _chkEnableLog = NewCheck("Debug log");
+            flags.Controls.AddRange(new Control[] { _chkHighRes, _chkDisableAutoCal, _chkNonAdaptive, _chkEnableLog });
+            AddRow(advGrid, "Options", flags);
 
-            // Row 5: Extra args
-            grid.Controls.Add(MakeLabel("Extra CLI args:"), 0, r);
-            _txtExtraArgs = new TextBox { Dock = DockStyle.Fill };
-            grid.Controls.Add(_txtExtraArgs, 1, r);
-            grid.SetColumnSpan(_txtExtraArgs, 3);
-            r++;
+            _txtExtraArgs = new TextBox { Dock = DockStyle.Fill, MinimumSize = new Size(FieldWidth, 0), Margin = new Padding(3, 3, 3, 3) };
+            AddRow(advGrid, "Extra spotread args", _txtExtraArgs);
+            root.Controls.Add(adv);
 
-            // Row 6: Hints
-            var lblHint = new Label
-            {
-                Text = "Tips:\n" +
-                       "• For i1Display Pro / Calibrite Display Plus HL: select a JVC Laser .ccss/.ccmx above and point at the screen (Emissive -e).\n" +
-                       "• AutoCal's placement bar expects 60–2200 cd/m²; you can still click Next on dimmer SDR screens as long as Test Reading works.",
-                AutoSize = true,
-                MaximumSize = new Size(585, 0),
-                ForeColor = Color.DimGray,
-                Font = new Font("Segoe UI", 8f),
-                Margin = new Padding(0, 6, 0, 0)
-            };
-            grid.Controls.Add(lblHint, 0, r);
-            grid.SetColumnSpan(lblHint, 4);
-
-            grp.Controls.Add(grid);
-            root.Controls.Add(grp, 0, 1);
-
-            // Live status line
+            // Status
             _lblStatus = new Label
             {
-                Text = "Scanning for connected instruments...",
+                Text = "Scanning for connected meters...",
                 AutoSize = true,
+                MaximumSize = new Size(LabelWidth + FieldWidth + 120, 0),
                 ForeColor = Color.FromArgb(40, 90, 160),
-                Margin = new Padding(2, 6, 2, 6)
+                Margin = new Padding(2, 4, 2, 8)
             };
-            root.Controls.Add(_lblStatus, 0, 2);
+            root.Controls.Add(_lblStatus);
 
-            // Bottom buttons
-            var btnBar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, AutoSize = true };
+            // Buttons
+            var btnBar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, AutoSize = true, Margin = new Padding(0) };
             btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             btnBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            _btnTest = new Button { Text = "Test Reading", AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+            _btnTest = new Button { Text = "Test Reading", AutoSize = true, Padding = new Padding(10, 4, 10, 4), Margin = new Padding(0) };
+            new ToolTip().SetToolTip(_btnTest, "Puts 100% white on the projector, takes one reading, then removes the pattern.");
             _btnTest.Click += BtnTest_Click;
 
             _btnOk = new Button
@@ -271,40 +270,95 @@ namespace ArgyllSensorBridge
             _btnOk.FlatAppearance.BorderSize = 0;
             _btnOk.Click += BtnOk_Click;
 
-            _btnCancel = new Button { Text = "Cancel", AutoSize = true, Padding = new Padding(12, 4, 12, 4), DialogResult = DialogResult.Cancel };
+            _btnCancel = new Button { Text = "Cancel", AutoSize = true, Padding = new Padding(12, 4, 12, 4), Margin = new Padding(0), DialogResult = DialogResult.Cancel };
 
             btnBar.Controls.Add(_btnTest, 0, 0);
             btnBar.Controls.Add(_btnOk, 2, 0);
             btnBar.Controls.Add(_btnCancel, 3, 0);
-            root.Controls.Add(btnBar, 0, 3);
+            root.Controls.Add(btnBar);
 
             AcceptButton = _btnOk;
             CancelButton = _btnCancel;
             Controls.Add(root);
         }
 
-        private static Label MakeLabel(string text) => new Label
+        private static GroupBox NewSection(string title, out TableLayoutPanel grid)
+        {
+            var box = new GroupBox
+            {
+                Text = title,
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(10, 6, 10, 8),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            grid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, LabelWidth));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, SideWidth));
+            box.Controls.Add(grid);
+            return box;
+        }
+
+        private static void AddRow(TableLayoutPanel grid, string label, Control field, Control side = null)
+        {
+            grid.Controls.Add(new Label
+            {
+                Text = label,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, 6, 8, 4)
+            });
+            grid.Controls.Add(field);
+            if (side != null)
+                grid.Controls.Add(side);
+            else
+                grid.Controls.Add(new Label { AutoSize = true, Margin = new Padding(0) });
+        }
+
+        private static ComboBox NewCombo() => new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            MinimumSize = new Size(FieldWidth, 0),
+            Margin = new Padding(3, 3, 3, 3)
+        };
+
+        private static Button NewSideButton(string text) => new Button
         {
             Text = text,
             AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 6, 8, 4)
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            Margin = new Padding(6, 2, 0, 2)
+        };
+
+        private static CheckBox NewCheck(string text) => new CheckBox
+        {
+            Text = text,
+            AutoSize = true,
+            Margin = new Padding(0, 2, 14, 2)
         };
 
         private void LoadFromConfig(ArgyllConfig cfg)
         {
+            // Until the first scan finishes, assume the saved meter is still on its saved port
+            _portNames.Clear();
+            _portNames[cfg.PortIndex.ToString(CultureInfo.InvariantCulture)] = cfg.MeterName ?? "";
+            _userCorrection = cfg.ResolveCorrectionPath() ?? "";
+
             _cmbPort.Items.Clear();
-            _cmbPort.Items.Add(new ComboItem("Auto (First Detected Meter)", "0"));
+            _cmbPort.Items.Add(new ComboItem("Auto (first meter found)", "0"));
             for (int i = 1; i <= 4; i++)
-                _cmbPort.Items.Add(new ComboItem($"Port #{i} (-c {i})", i.ToString(CultureInfo.InvariantCulture)));
+                _cmbPort.Items.Add(new ComboItem($"Port {i}", i.ToString(CultureInfo.InvariantCulture)));
             SelectComboValue(_cmbPort, cfg.PortIndex.ToString(CultureInfo.InvariantCulture));
 
-            SelectComboValue(_cmbMode, cfg.MeasureMode ?? "e");
+            SelectComboValue(_cmbMode, cfg.MeasureMode ?? "p");
             SelectComboValue(_cmbDisplayType, cfg.DisplayType ?? "");
             SelectComboValue(_cmbObserver, cfg.Observer ?? "1931_2");
 
-            _txtCorrection.Text = cfg.CorrectionFile ?? "";
-            _cmbDisplayType.Enabled = string.IsNullOrWhiteSpace(_txtCorrection.Text);
+            ApplyMeterKind();
+
             _chkHighRes.Checked = cfg.HighRes;
             _chkDisableAutoCal.Checked = cfg.DisableAutoCal;
             _chkNonAdaptive.Checked = cfg.NonAdaptive;
@@ -312,6 +366,54 @@ namespace ArgyllSensorBridge
             _txtExtraArgs.Text = cfg.ExtraArgs ?? "";
             if (cfg.YScale >= 0.01 && cfg.YScale <= 1000)
                 _numYScale.Value = (decimal)cfg.YScale;
+        }
+
+        private string CurrentMeterName() =>
+            _portNames.TryGetValue(GetComboValue(_cmbPort, "0"), out var name) ? name ?? "" : "";
+
+        private MeterKind CurrentMeterKind() => MeterKinds.Classify(CurrentMeterName());
+
+        /// <summary>
+        /// Fits the Correction section to the selected meter: spectrometers get no correction or display type,
+        /// Klein meters only .ccmx files. The user's own pick is kept and comes back for a meter that can use it.
+        /// </summary>
+        private void ApplyMeterKind()
+        {
+            if (_lblCorrNote == null) return;
+            var kind = CurrentMeterKind();
+            bool usesUserCorrection = MeterKinds.UsesCorrection(kind, _userCorrection);
+
+            _suppressCorrectionEvents = true;
+            try
+            {
+                _cmbCorrection.Items.Clear();
+                _cmbCorrection.Items.Add(new ComboItem("None", ""));
+                foreach (var p in CorrectionLibrary.GetPresets())
+                    if (kind != MeterKind.Klein || MeterKinds.UsesCorrection(kind, p.Path))
+                        _cmbCorrection.Items.Add(new ComboItem(p.DisplayName, p.Path));
+
+                if (usesUserCorrection && !HasComboValue(_cmbCorrection, _userCorrection))
+                    _cmbCorrection.Items.Add(new ComboItem(Path.GetFileName(_userCorrection) + " (loaded file)", _userCorrection));
+
+                SelectComboValue(_cmbCorrection, usesUserCorrection ? _userCorrection : "");
+            }
+            finally
+            {
+                _suppressCorrectionEvents = false;
+            }
+
+            bool spectro = kind == MeterKind.Spectrometer;
+            _cmbCorrection.Enabled = !spectro;
+            _btnBrowseCorrection.Enabled = !spectro;
+            _btnBrowseCorrection.Text = kind == MeterKind.Klein ? "Load CCMX..." : "Load CCSS...";
+            _lblCorrNote.Text = spectro ? SpectrometerNote : kind == MeterKind.Klein ? KleinNote : ColorimeterNote;
+            UpdateDisplayTypeEnabled();
+        }
+
+        private void UpdateDisplayTypeEnabled()
+        {
+            _cmbDisplayType.Enabled = MeterKinds.UsesDisplayType(CurrentMeterKind()) &&
+                                      string.IsNullOrEmpty(GetComboValue(_cmbCorrection, ""));
         }
 
         private ArgyllConfig BuildConfig()
@@ -323,9 +425,10 @@ namespace ArgyllSensorBridge
                 SpotreadPath = string.IsNullOrWhiteSpace(_initialConfig.SpotreadPath)
                     ? @"ArgyllCMS\spotread.exe"
                     : _initialConfig.SpotreadPath,
-                MeasureMode = GetComboValue(_cmbMode, "e"),
+                MeasureMode = GetComboValue(_cmbMode, "p"),
                 DisplayType = GetComboValue(_cmbDisplayType, ""),
-                CorrectionFile = _txtCorrection.Text.Trim(),
+                CorrectionFile = _userCorrection ?? "",
+                MeterName = CurrentMeterName(),
                 Observer = GetComboValue(_cmbObserver, "1931_2"),
                 HighRes = _chkHighRes.Checked,
                 DisableAutoCal = _chkDisableAutoCal.Checked,
@@ -338,65 +441,72 @@ namespace ArgyllSensorBridge
             };
         }
 
+        // spotread lists meters as e.g. "hid:/31 (X-Rite i1 DisplayPro, ColorMunki Display)" or
+        // "COM3 (JETI specbos 1211)"; show the name.
+        private static string FriendlyMeterName(DetectedMeter d)
+        {
+            var name = MeterKinds.NameFromDescription(d.Description) ?? d.Description ?? "Meter";
+            return $"{name} (port {d.PortIndex})";
+        }
+
+        // USB meters, plus serial-port meters spotread identified (JETI, Klein); a bare "COM3" is just a port.
+        private static bool IsMeter(DetectedMeter d) =>
+            !d.IsSerialPort || MeterKinds.NameFromDescription(d.Description) != null;
+
         private async void RefreshMetersAsync()
         {
             if (_busy) return;
             var spotread = _initialConfig.ResolveSpotreadPath();
             if (!File.Exists(spotread))
             {
-                _lblStatus.Text = "Warning: spotread.exe not found at " + spotread + ". Re-run JVC AutoCal Betterer Patch to install ArgyllCMS.";
-                _lblStatus.ForeColor = Color.Firebrick;
+                SetStatus("spotread.exe not found at " + spotread + ". Re-run JVC AutoCal Betterer Patch to install ArgyllCMS.", Color.Firebrick);
                 return;
             }
 
             SetBusy(true);
-            _lblStatus.Text = "Scanning for connected instruments...";
-            _lblStatus.ForeColor = Color.FromArgb(40, 90, 160);
+            SetStatus("Scanning for connected meters...", Color.FromArgb(40, 90, 160));
             try
             {
                 string prevVal = GetComboValue(_cmbPort, "0");
-                string raw = null;
-                var devices = await Task.Run(() => SpotreadSession.DetectDevices(spotread, out raw));
+                var devices = await Task.Run(() => SpotreadSession.DetectDevices(spotread, out _));
 
                 if (IsDisposed) return;
 
-                var usbDevices = devices.Where(d => !d.IsSerialPort).ToList();
-                var serialDevices = devices.Where(d => d.IsSerialPort).ToList();
+                var meters = devices.Where(IsMeter).ToList();
+                var otherPorts = devices.Where(d => !IsMeter(d)).ToList();
+
+                _portNames.Clear();
+                foreach (var d in devices)
+                    _portNames[d.PortIndex.ToString(CultureInfo.InvariantCulture)] = MeterKinds.NameFromDescription(d.Description) ?? "";
+                // Auto means spotread's default, port 1
+                _portNames["0"] = _portNames.TryGetValue("1", out var first) ? first : "";
 
                 _cmbPort.Items.Clear();
-                _cmbPort.Items.Add(new ComboItem("Auto (First Detected Meter)", "0"));
-                foreach (var d in usbDevices)
-                    _cmbPort.Items.Add(new ComboItem(d.ToString(), d.PortIndex.ToString(CultureInfo.InvariantCulture)));
-                foreach (var d in serialDevices)
-                    _cmbPort.Items.Add(new ComboItem(d.ToString() + " [Serial]", d.PortIndex.ToString(CultureInfo.InvariantCulture)));
+                _cmbPort.Items.Add(new ComboItem("Auto (first meter found)", "0"));
+                foreach (var d in meters)
+                    _cmbPort.Items.Add(new ComboItem(FriendlyMeterName(d), d.PortIndex.ToString(CultureInfo.InvariantCulture)));
+                foreach (var d in otherPorts)
+                    _cmbPort.Items.Add(new ComboItem($"{d.Description} (serial port {d.PortIndex})", d.PortIndex.ToString(CultureInfo.InvariantCulture)));
 
                 SelectComboValue(_cmbPort, prevVal);
-                if (usbDevices.Count > 0 && prevVal == "0")
-                    SelectComboValue(_cmbPort, usbDevices[0].PortIndex.ToString(CultureInfo.InvariantCulture));
+                if (meters.Count > 0 && prevVal == "0")
+                    SelectComboValue(_cmbPort, meters[0].PortIndex.ToString(CultureInfo.InvariantCulture));
+                ApplyMeterKind();
 
-                if (usbDevices.Count > 0)
-                {
-                    _lblStatus.Text = $"Detected {usbDevices.Count} USB meter(s): " + usbDevices[0].Description;
-                    _lblStatus.ForeColor = Color.DarkGreen;
-                }
-                else if (serialDevices.Count > 0)
-                {
-                    _lblStatus.Text = $"No USB meter detected ({serialDevices.Count} serial port(s) listed). Plug in your USB meter and click Refresh.";
-                    _lblStatus.ForeColor = Color.DarkOrange;
-                }
+                if (meters.Count > 0)
+                    SetStatus(meters.Count == 1
+                        ? "Found " + FriendlyMeterName(meters[0]) + "."
+                        : $"Found {meters.Count} meters.", Color.DarkGreen);
+                else if (otherPorts.Count > 0)
+                    SetStatus("No meter identified. A JETI or Klein meter shows up as a COM port once its FTDI serial driver is installed; " +
+                              "pick its serial port, or plug in your meter and click Refresh.", Color.DarkOrange);
                 else
-                {
-                    _lblStatus.Text = "No meter detected yet. Plug in your meter and click Refresh Meters.";
-                    _lblStatus.ForeColor = Color.DarkOrange;
-                }
+                    SetStatus("No meter found. Plug in your meter and click Refresh.", Color.DarkOrange);
             }
             catch (Exception ex)
             {
                 if (!IsDisposed)
-                {
-                    _lblStatus.Text = "Meter scan error: " + ex.Message;
-                    _lblStatus.ForeColor = Color.Firebrick;
-                }
+                    SetStatus("Meter scan error: " + ex.Message, Color.Firebrick);
             }
             finally
             {
@@ -408,16 +518,34 @@ namespace ArgyllSensorBridge
         {
             using (var dlg = new OpenFileDialog())
             {
-                dlg.Title = "Select ArgyllCMS Meter Correction (.ccss or .ccmx)";
-                dlg.Filter = "Meter Correction Files (*.ccss;*.ccmx)|*.ccss;*.ccmx|Spectral Samples (*.ccss)|*.ccss|Correction Matrices (*.ccmx)|*.ccmx|All Files (*.*)|*.*";
-                if (!string.IsNullOrWhiteSpace(_txtCorrection.Text))
-                {
-                    var dir = Path.GetDirectoryName(_txtCorrection.Text);
-                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                        dlg.InitialDirectory = dir;
-                }
+                bool klein = CurrentMeterKind() == MeterKind.Klein;
+                dlg.Title = klein ? "Load a CCMX correction file" : "Load a CCSS correction file";
+                dlg.Filter = klein
+                    ? "Correction matrices (*.ccmx)|*.ccmx"
+                    : "Meter corrections (*.ccss;*.ccmx)|*.ccss;*.ccmx|All files (*.*)|*.*";
+                var current = GetComboValue(_cmbCorrection, "");
+                var dir = string.IsNullOrEmpty(current) ? CorrectionLibrary.GetFolder() : Path.GetDirectoryName(current);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                    dlg.InitialDirectory = dir;
                 if (dlg.ShowDialog(this) == DialogResult.OK)
-                    _txtCorrection.Text = dlg.FileName;
+                {
+                    _userCorrection = dlg.FileName;
+                    ApplyMeterKind();
+                }
+            }
+        }
+
+        private void OpenCorrectionsFolder()
+        {
+            try
+            {
+                var dir = CorrectionLibrary.GetFolder();
+                Directory.CreateDirectory(dir);
+                Process.Start("explorer.exe", "\"" + dir + "\"");
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Could not open the corrections folder: " + ex.Message, Color.Firebrick);
             }
         }
 
@@ -432,47 +560,91 @@ namespace ArgyllSensorBridge
             }
 
             SetBusy(true);
-            _lblStatus.Text = "Taking test reading via spotread...";
-            _lblStatus.ForeColor = Color.FromArgb(40, 90, 160);
+            SetStatus("Putting 100% white on the projector...", Color.FromArgb(40, 90, 160));
             try
             {
                 SpotreadReading reading = null;
                 string err = null;
+                bool showedWhite = false;
+                string whyNoWhite = null;
+                SpotreadFallbacks learned = null;
+                string[] notes = new string[0];
                 await Task.Run(() =>
                 {
-                    using (var s = new SpotreadSession(cfg))
+                    try
                     {
-                        _activeTestSession = s;
-                        try
+                        showedWhite = ProjectorPattern.ShowWhite(out whyNoWhite);
+                        if (showedWhite)
+                            System.Threading.Thread.Sleep(1500); // let the pattern and laser settle
+                        var msg = showedWhite
+                            ? "Reading 100% white..."
+                            : "Taking a reading of whatever is on screen (" + whyNoWhite + ")...";
+                        try { BeginInvoke((Action)(() => SetStatus(msg, Color.FromArgb(40, 90, 160)))); }
+                        catch (InvalidOperationException) { /* dialog closed */ }
+
+                        using (var s = new SpotreadSession(cfg))
                         {
-                            if (!s.Start()) { err = s.LastError; return; }
-                            if (!s.TakeReading(out reading)) err = s.LastError;
+                            _activeTestSession = s;
+                            try
+                            {
+                                if (!s.Start()) { err = s.LastError; return; }
+                                if (!s.TakeReading(out reading)) err = s.LastError;
+                            }
+                            finally
+                            {
+                                _activeTestSession = null;
+                                learned = s.Fallbacks;
+                                notes = s.AdjustmentNotes.ToArray();
+                            }
                         }
-                        finally
-                        {
-                            _activeTestSession = null;
-                        }
+                    }
+                    finally
+                    {
+                        if (showedWhite)
+                            ProjectorPattern.Clear();
                     }
                 });
 
                 if (IsDisposed) return;
 
+                // Save AutoCal a failed start each time: set what spotread refused to what it accepted.
+                ApplyLearnedFallbacks(learned);
+                var noteText = notes.Length > 0 ? "\n" + string.Join("\n", notes) + " Settings updated to match." : "";
+
                 if (reading != null)
                 {
-                    _lblStatus.Text = $"Test OK — XYZ=({reading.X:F3}, {reading.Y:F3}, {reading.Z:F3}) | xy=({reading.ChromaticityX:F4}, {reading.ChromaticityY:F4}) | {reading.Y:F2} cd/m²";
-                    _lblStatus.ForeColor = Color.DarkGreen;
+                    var what = showedWhite ? "100% white" : "Test OK";
+                    SetStatus($"{what}: {reading.Y:F2} cd/m², xy {reading.ChromaticityX:F4}, {reading.ChromaticityY:F4}  (XYZ {reading.X:F3}, {reading.Y:F3}, {reading.Z:F3}){noteText}", Color.DarkGreen);
                 }
                 else
                 {
-                    _lblStatus.Text = "Test reading failed (see message).";
-                    _lblStatus.ForeColor = Color.Firebrick;
+                    SetStatus("Test reading failed." + noteText, Color.Firebrick);
                     MessageBox.Show(this, "Meter test failed:\n\n" + err, "ArgyllCMS Test", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
+            }
+            catch (Exception ex)
+            {
+                // async void: an escaping exception would take AutoCal down with it
+                SetStatus("Test reading error: " + ex.Message, Color.Firebrick);
             }
             finally
             {
                 if (!IsDisposed) SetBusy(false);
             }
+        }
+
+        private void ApplyLearnedFallbacks(SpotreadFallbacks learned)
+        {
+            if (learned == null) return;
+            if (learned.UseDisplayMode && GetComboValue(_cmbMode, "p") == "p")
+                SelectComboValue(_cmbMode, "e");
+            if (learned.DropCorrection)
+            {
+                _userCorrection = "";
+                ApplyMeterKind();
+            }
+            if (learned.DropDisplayType)
+                SelectComboValue(_cmbDisplayType, "");
         }
 
         private void BtnOk_Click(object sender, EventArgs e)
@@ -497,6 +669,13 @@ namespace ArgyllSensorBridge
             Close();
         }
 
+        private void SetStatus(string text, Color color)
+        {
+            if (IsDisposed) return;
+            _lblStatus.Text = text;
+            _lblStatus.ForeColor = color;
+        }
+
         private void SetBusy(bool busy)
         {
             _busy = busy;
@@ -505,6 +684,9 @@ namespace ArgyllSensorBridge
             _btnRefreshMeters.Enabled = !busy;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
         }
+
+        private static bool HasComboValue(ComboBox cmb, string val) =>
+            cmb.Items.OfType<ComboItem>().Any(i => string.Equals(i.Value, val, StringComparison.OrdinalIgnoreCase));
 
         private static void SelectComboValue(ComboBox cmb, string val)
         {
