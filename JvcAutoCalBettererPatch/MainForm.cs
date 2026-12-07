@@ -23,6 +23,7 @@ namespace JvcAutoCalBettererPatch
 
         private Button _btnApplyPatch;
         private Button _btnRestore;
+        private Button _btnLaunchAutoCal;
         private ProgressBar _progress;
         private TextBox _txtLog;
 
@@ -184,7 +185,7 @@ namespace JvcAutoCalBettererPatch
 
             _chkEnableArgyll = new CheckBox
             {
-                Text = "Enable ArgyllCMS meter workflow inside AutoCal (prompts for meter, mode && .ccss/.ccmx on sensor select)",
+                Text = "Enable ArgyllCMS meter workflow inside AutoCal (asks for meter, mode && correction on sensor select)",
                 Checked = true,
                 AutoSize = true,
                 Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
@@ -214,7 +215,7 @@ namespace JvcAutoCalBettererPatch
                 Text = "How it works after patching:\n" +
                        "  • Open JVC AutoCal 14 normally — on the Select Sensor screen you will see a new 'ArgyllCMS' button next to Spyder.\n" +
                        "  • Clicking 'ArgyllCMS' pops up a setup dialog for any ArgyllCMS meter (i1Display Pro, Calibrite, ColorMunki, i1Pro, etc.)\n" +
-                       "    to choose your meter, mode (-e/-p/-a), .ccss/.ccmx correction, and observer. Settings are saved automatically.",
+                       "    to choose your meter, reading mode, and meter correction (JVC NZ500/NZ700/NZ900 corrections included). Settings are saved automatically.",
                 AutoSize = true,
                 ForeColor = Color.DimGray,
                 Font = new Font("Segoe UI", 8.5f),
@@ -240,7 +241,7 @@ namespace JvcAutoCalBettererPatch
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 3,
-                RowCount = 2,
+                RowCount = 3,
                 AutoSize = true,
                 Margin = new Padding(0, 2, 0, 8)
             };
@@ -253,8 +254,25 @@ namespace JvcAutoCalBettererPatch
                 Text = IsAdministrator() ? "Running as Administrator" : "Will request Administrator (UAC) if patching Program Files",
                 AutoSize = true,
                 ForeColor = IsAdministrator() ? Color.DarkGreen : Color.DimGray,
-                Anchor = AnchorStyles.Left
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, 6, 0, 0)
             };
+
+            _btnLaunchAutoCal = new Button
+            {
+                Text = "Launch AutoCal",
+                BackColor = Color.FromArgb(32, 140, 80),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI Semibold", 10f, FontStyle.Bold),
+                AutoSize = true,
+                Padding = new Padding(14, 6, 14, 6),
+                Anchor = AnchorStyles.Left,
+                Cursor = Cursors.Hand,
+                Visible = false
+            };
+            _btnLaunchAutoCal.FlatAppearance.BorderSize = 0;
+            _btnLaunchAutoCal.Click += (s, e) => LaunchAutoCal();
 
             _btnApplyPatch = new Button
             {
@@ -287,11 +305,13 @@ namespace JvcAutoCalBettererPatch
                 Style = ProgressBarStyle.Continuous
             };
 
-            actionLayout.Controls.Add(lblAdmin, 0, 0);
+            actionLayout.Controls.Add(_btnLaunchAutoCal, 0, 0);
             actionLayout.Controls.Add(_btnApplyPatch, 1, 0);
             actionLayout.Controls.Add(_btnRestore, 2, 0);
             actionLayout.Controls.Add(_progress, 0, 1);
             actionLayout.SetColumnSpan(_progress, 3);
+            actionLayout.Controls.Add(lblAdmin, 0, 2);
+            actionLayout.SetColumnSpan(lblAdmin, 3);
             root.Controls.Add(actionLayout, 0, 3);
 
             // Section 4: Log
@@ -330,12 +350,14 @@ namespace JvcAutoCalBettererPatch
                     : "Valid AutoCal 14 v2.0 detected (automatic .orig backups will be created before patching).";
                 _lblDirStatus.ForeColor = Color.DarkGreen;
                 _btnRestore.Enabled = hasBak;
+                _btnLaunchAutoCal.Visible = hasBak; // patched (or patched before): ready to run
             }
             else
             {
                 _lblDirStatus.Text = "AutoCal 14 v2.0 not found in this folder. Click Browse to locate Projector Calibration Software 14.exe.";
                 _lblDirStatus.ForeColor = Color.Firebrick;
                 _btnRestore.Enabled = false;
+                _btnLaunchAutoCal.Visible = false;
             }
             RefreshArgyllStatus();
         }
@@ -379,12 +401,7 @@ namespace JvcAutoCalBettererPatch
         private async void BtnUpdateArgyll_Click(object sender, EventArgs e)
         {
             if (_busy) return;
-            var runningErr = AutoCalPatcher.CheckRunningProcesses();
-            if (runningErr != null)
-            {
-                MessageBox.Show(this, runningErr, "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+            if (!EnsureAutoCalClosed()) return;
             var dir = _txtAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
@@ -419,12 +436,7 @@ namespace JvcAutoCalBettererPatch
         private async void BtnApplyPatch_Click(object sender, EventArgs e)
         {
             if (_busy) return;
-            var runningErr = AutoCalPatcher.CheckRunningProcesses();
-            if (runningErr != null)
-            {
-                MessageBox.Show(this, runningErr, "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+            if (!EnsureAutoCalClosed()) return;
             var dir = _txtAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
@@ -435,6 +447,7 @@ namespace JvcAutoCalBettererPatch
 
             SetBusy(true);
             _progress.Value = 0;
+            bool launchAfter = false;
             try
             {
                 if (_chkEnableArgyll.Checked)
@@ -473,7 +486,8 @@ namespace JvcAutoCalBettererPatch
                     if (_chkScorpioWindows.Checked)
                         msg += "\n• On the Placement screen, choose your window size (defaults to 10%).";
 
-                    MessageBox.Show(this, msg, "Patch Succeeded", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    msg += "\n\nLaunch AutoCal now?";
+                    launchAfter = MessageBox.Show(this, msg, "Patch Succeeded", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes;
                 }
                 else
                 {
@@ -490,11 +504,16 @@ namespace JvcAutoCalBettererPatch
             {
                 SetBusy(false);
             }
+
+            // Only once no longer busy: LaunchAutoCal ignores clicks while a patch is in progress.
+            if (launchAfter)
+                LaunchAutoCal();
         }
 
         private void BtnRestore_Click(object sender, EventArgs e)
         {
             if (_busy) return;
+            if (!EnsureAutoCalClosed()) return;
             var dir = _txtAutoCalDir.Text.Trim();
             if (!EnsureWritableOrElevate(dir)) return;
 
@@ -515,6 +534,131 @@ namespace JvcAutoCalBettererPatch
             {
                 Log("[ERROR] " + report.Error);
                 MessageBox.Show(this, "Restore failed:\n" + report.Error, "Restore Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        /// <summary>
+        /// Makes sure AutoCal and spotread aren't running before files are replaced. An AutoCal with a window must be
+        /// closed by the user; one left running without a window, or a leftover spotread, can be closed from here.
+        /// </summary>
+        private bool EnsureAutoCalClosed()
+        {
+            var autocal = AutoCalProcesses.GetAutoCal();
+            if (autocal.Length > 0)
+            {
+                foreach (var p in autocal)
+                {
+                    if (!AutoCalProcesses.IsHidden(p))
+                    {
+                        MessageBox.Show(this, "Please close AutoCal (Projector Calibration Software 14) before modifying its files.",
+                            "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return false;
+                    }
+                }
+                if (!CloseHiddenAutoCal(autocal, "continue"))
+                    return false;
+            }
+
+            var spotread = AutoCalProcesses.GetSpotread();
+            if (spotread.Length > 0)
+            {
+                var answer = MessageBox.Show(this,
+                    "spotread.exe (the ArgyllCMS meter reader) is still running, most likely left over from AutoCal. " +
+                    "It must be stopped before AutoCal's files can be changed.\n\n" +
+                    "If another calibration program (DisplayCAL, HCFR) is using your meter right now, click No and close that first.\n\n" +
+                    "End spotread.exe now?",
+                    "spotread Running", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes)
+                    return false;
+                foreach (var p in spotread)
+                    AutoCalProcesses.ForceQuit(p, 3000);
+                Log("Ended leftover spotread.exe.");
+            }
+
+            var stillRunning = AutoCalPatcher.CheckRunningProcesses();
+            if (stillRunning != null)
+            {
+                MessageBox.Show(this, stillRunning, "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>Offers to close AutoCal instances that have no window; graceful first, force only if the user agrees.</summary>
+        private bool CloseHiddenAutoCal(Process[] hidden, string thenWhat)
+        {
+            var answer = MessageBox.Show(this,
+                "AutoCal is still running in the background with no window. This happens when an AutoCal screen is closed " +
+                "with its X button instead of AutoCal's own back arrow.\n\n" +
+                "Close it now and " + thenWhat + "?",
+                "AutoCal Running in the Background", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes)
+                return false;
+
+            foreach (var p in hidden)
+            {
+                if (AutoCalProcesses.CloseGracefully(p, 8000))
+                {
+                    Log("Closed AutoCal that was running in the background.");
+                    continue;
+                }
+                var force = MessageBox.Show(this,
+                    "AutoCal didn't close on its own.\n\nForce it to quit? Any settings changed in that AutoCal session may not be saved.",
+                    "AutoCal Not Responding", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                if (force != DialogResult.Yes || !AutoCalProcesses.ForceQuit(p, 5000))
+                {
+                    Log("AutoCal is still running.");
+                    return false;
+                }
+                Log("Forced AutoCal to quit.");
+            }
+            return true;
+        }
+
+        private void LaunchAutoCal()
+        {
+            if (_busy) return;
+            var dir = _txtAutoCalDir.Text.Trim();
+            var exe = Path.Combine(dir, AutoCalPatcher.ExeName);
+            if (!File.Exists(exe))
+            {
+                MessageBox.Show(this, "AutoCal was not found at:\n" + exe, "Launch AutoCal", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            var running = AutoCalProcesses.GetAutoCal();
+            if (running.Length > 0)
+            {
+                bool allHidden = true;
+                foreach (var p in running)
+                    if (!AutoCalProcesses.IsHidden(p)) allHidden = false;
+                if (!allHidden)
+                {
+                    Log("AutoCal is already open.");
+                    return;
+                }
+                // Only a windowless leftover: close it so a fresh AutoCal can start.
+                if (!CloseHiddenAutoCal(running, "start a fresh one"))
+                    return;
+            }
+
+            try
+            {
+                if (IsAdministrator())
+                {
+                    // This window was elevated to patch Program Files. Start AutoCal through Explorer so it
+                    // runs as the normal signed-in user, not as Administrator.
+                    Process.Start(new ProcessStartInfo("explorer.exe", "\"" + exe + "\"") { UseShellExecute = false });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = dir, UseShellExecute = true });
+                }
+                Log("Launched AutoCal.");
+            }
+            catch (Exception ex)
+            {
+                Log("[ERROR] Could not launch AutoCal: " + ex.Message);
+                MessageBox.Show(this, "Could not launch AutoCal:\n" + ex.Message, "Launch AutoCal", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -584,6 +728,7 @@ namespace JvcAutoCalBettererPatch
             _btnApplyPatch.Enabled = !busy;
             _btnRestore.Enabled = !busy && AutoCalPatcher.HasBackups(_txtAutoCalDir.Text.Trim());
             _btnUpdateArgyll.Enabled = !busy && _chkEnableArgyll.Checked;
+            _btnLaunchAutoCal.Enabled = !busy;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
         }
 
