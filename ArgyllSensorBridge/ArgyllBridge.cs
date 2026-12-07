@@ -40,6 +40,14 @@ namespace ArgyllSensorBridge
                 ShiftControl(selectItemForm, "icon6PRO_name", -120);
                 ShiftControl(selectItemForm, "icon6PRO_ref", -120);
 
+                // JVC's own i1Pro tile: give the I1PRO slot back to JVC's driver when it is pressed.
+                // MouseDown runs before JVC's MouseUp handler, which is where JVC connects the sensor.
+                var nativeI1Pro = selectItemForm.GetType()
+                    .GetField("icon8", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+                    ?.GetValue(selectItemForm) as Control;
+                if (nativeI1Pro != null)
+                    nativeI1Pro.MouseDown += (s, e) => ReleaseForNativeI1Pro(selectItemForm);
+
                 const int tileX = 485;
                 const int tileY = 321;
                 const int tileSize = 80;
@@ -300,21 +308,50 @@ namespace ArgyllSensorBridge
             }
         }
 
+        /// <summary>
+        /// True only after the user picked the ArgyllCMS tile in this AutoCal session. The saved config file
+        /// alone does not count, so JVC's own i1Pro tile keeps using JVC's native i1Pro driver.
+        /// </summary>
         public static bool IsActive()
         {
+            lock (Sync)
+            {
+                return _activeConfig != null && _activeConfig.Enabled;
+            }
+        }
+
+        /// <summary>
+        /// Called when the user presses JVC's own i1Pro tile: closes any ArgyllCMS session and hands the
+        /// I1PRO slot back to JVC's native driver before JVC's MouseUp handler connects the real i1Pro.
+        /// </summary>
+        private static void ReleaseForNativeI1Pro(Form selectItemForm)
+        {
+            if (!IsActive()) return;
+
+            var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            var selType = selectItemForm.GetType();
+            if (selType.GetField("click_flag", flags)?.GetValue(selectItemForm) is bool busy && busy)
+                return;
+
             try
             {
-                lock (Sync)
+                var mainCtrl = selType.Assembly.GetType("AppCtrl.Program")?.GetField("mainCtrl", flags)?.GetValue(null);
+                var acType = mainCtrl?.GetType();
+                // Shut down through AutoCal while ArgyllCMS is still active, so SLCloseDevice reaches the bridge
+                // and AutoCal clears its "i1Pro already connected" flag. Without this, JVC's i1Pro tile would
+                // think the real i1Pro is open and skip opening it.
+                if (acType != null &&
+                    Convert.ToInt32(acType.GetField("sensor_type", flags)?.GetValue(mainCtrl) ?? -1) == 3) // SensorType.I1PRO
                 {
-                    if (_activeConfig != null)
-                        return _activeConfig.Enabled;
+                    acType.GetMethod("shutDownSensor", flags)?.Invoke(mainCtrl, null);
                 }
-                var cfg = ArgyllConfig.Load();
-                return cfg != null && cfg.Enabled;
             }
-            catch
+            catch { }
+
+            CloseDevice();
+            lock (Sync)
             {
-                return false;
+                _activeConfig = null;
             }
         }
 
@@ -326,7 +363,7 @@ namespace ArgyllSensorBridge
             lock (Sync)
             {
                 CloseInternal();
-                var cfg = _activeConfig ?? ArgyllConfig.Load();
+                var cfg = _activeConfig;
                 if (cfg == null || !cfg.Enabled)
                     return -1;
 
