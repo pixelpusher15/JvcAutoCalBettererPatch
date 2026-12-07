@@ -173,7 +173,8 @@ namespace ArgyllSensorBridge
         {
             lock (_sync)
             {
-                _cancelled = false;
+                // _cancelled is not reset: every session is new before Start, and a ForceStop that lands
+                // before Start (a dialog closed while the session was being set up) must still stop it.
                 return StartLocked();
             }
         }

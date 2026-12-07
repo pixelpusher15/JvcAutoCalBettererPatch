@@ -14,7 +14,9 @@ namespace ArgyllSensorBridge
     {
         private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
         private const int WhitePattern = 8; // AutoCal's placement pattern: internal white raster at level 4095/4095/4095
+        private const int X75WhitePattern = 5; // what SetItem_Load uses on the DLA-X75 instead
         private static readonly object Gate = new object();
+        private static bool _dynamicOff;
 
         /// <summary>Returns AutoCal's AppControl when it is connected to the projector, otherwise null.</summary>
         private static object GetConnectedMainCtrl(out string whyNot)
@@ -47,15 +49,30 @@ namespace ArgyllSensorBridge
                 var t = mainCtrl.GetType();
                 try
                 {
-                    // As SetItem_Load: turn the projector's own menu test pattern off first; it needs a moment.
-                    t.GetMethod("getTestpatternOff", Flags, null, Type.EmptyTypes, null)?.Invoke(mainCtrl, null);
-                    if (!(t.GetProperty("Testpattern_Off", Flags)?.GetValue(mainCtrl) is bool off && off))
+                    // As SetItem_Load: laser dynamic control / dynamic iris off (AutoCal remembers the setting and
+                    // puts it back in Clear), so the reading isn't of a dimmed white.
+                    var setDynamicOff = t.GetMethod("setDynamic_OFF", Flags, null, new[] { typeof(bool) }, null);
+                    if (setDynamicOff != null)
                     {
-                        t.GetMethod("setTestpatternOff", Flags, null, Type.EmptyTypes, null)?.Invoke(mainCtrl, null);
-                        Thread.Sleep(3500);
+                        setDynamicOff.Invoke(mainCtrl, new object[] { true });
+                        _dynamicOff = true;
                     }
 
-                    t.GetMethod("setTestPattern", Flags, null, new[] { typeof(int) }, null)?.Invoke(mainCtrl, new object[] { WhitePattern });
+                    // The DLA-X75 uses a different pattern number, and no menu-pattern check, in SetItem_Load.
+                    bool x75 = t.GetProperty("PJ_Type", Flags)?.GetValue(mainCtrl)?.ToString() == "X75";
+                    if (!x75)
+                    {
+                        // Turn the projector's own menu test pattern off first; it needs a moment.
+                        t.GetMethod("getTestpatternOff", Flags, null, Type.EmptyTypes, null)?.Invoke(mainCtrl, null);
+                        if (!(t.GetProperty("Testpattern_Off", Flags)?.GetValue(mainCtrl) is bool off && off))
+                        {
+                            t.GetMethod("setTestpatternOff", Flags, null, Type.EmptyTypes, null)?.Invoke(mainCtrl, null);
+                            Thread.Sleep(3500);
+                        }
+                    }
+
+                    t.GetMethod("setTestPattern", Flags, null, new[] { typeof(int) }, null)
+                        ?.Invoke(mainCtrl, new object[] { x75 ? X75WhitePattern : WhitePattern });
                     if (t.GetProperty("OnReonInternalPattern", Flags)?.GetValue(mainCtrl) is bool on && on)
                         return true;
                     whyNot = "the projector did not accept the white pattern";
@@ -85,6 +102,17 @@ namespace ArgyllSensorBridge
                     if (t.GetProperty("OnSAXPattern", Flags)?.GetValue(mainCtrl) is bool sax && sax)
                         t.GetMethod("setSaxPattern_leo3", Flags, null, new[] { typeof(int), typeof(bool) }, null)
                             ?.Invoke(mainCtrl, new object[] { 0, false });
+                }
+                catch { }
+                try
+                {
+                    // Put back the dynamic control setting ShowWhite turned off, as AutoCal does when leaving SetItem.
+                    if (_dynamicOff)
+                    {
+                        _dynamicOff = false;
+                        t.GetMethod("setDynamic_OFF", Flags, null, new[] { typeof(bool) }, null)
+                            ?.Invoke(mainCtrl, new object[] { false });
+                    }
                 }
                 catch { }
             }

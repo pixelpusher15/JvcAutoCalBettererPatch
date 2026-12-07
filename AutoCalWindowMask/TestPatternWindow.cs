@@ -78,8 +78,10 @@ namespace AutoCalWindowMask
                         return;
                     }
 
-                    Write(owner, values);
+                    // Marked on before writing: AutoCal aborts the calibration thread on Stop/Retry/close, and an
+                    // abort mid-write must still leave Clear knowing the projector may show a window.
                     _windowOn = true;
+                    Write(owner, values);
                 }
             }
             catch

@@ -34,27 +34,109 @@ namespace JvcAutoCalBettererPatch
         [DllImport("user32.dll")]
         private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+        private const uint PROCESS_TERMINATE = 0x0001;
+        private const uint PROCESS_QUERY_INFORMATION = 0x0400;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const uint STILL_ACTIVE = 259;
+
+        /// <summary>An AutoCal younger than this may simply not have shown its window yet.</summary>
+        private static readonly TimeSpan StartupGrace = TimeSpan.FromSeconds(20);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr h);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GetExitCodeProcess(IntPtr h, out uint exitCode);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GetProcessTimes(IntPtr h, out long creation, out long exit, out long kernel, out long user);
+
         /// <summary>Every running AutoCal this patcher supports (13 and 14 share the main window title).</summary>
         public static Process[] GetAutoCal() =>
-            AutoCalTarget.All.SelectMany(t => Process.GetProcessesByName(t.ProcessName)).ToArray();
+            StillRunning(AutoCalTarget.All.SelectMany(t => Process.GetProcessesByName(t.ProcessName)));
 
-        public static Process[] GetSpotread() => Process.GetProcessesByName("spotread");
+        public static Process[] GetSpotread() => StillRunning(Process.GetProcessesByName("spotread"));
+
+        /// <summary>
+        /// Drops processes that have already exited (AutoCal takes a moment to disconnect and quit). Uses only the
+        /// limited access Windows grants even for a process running as Administrator, where Process.HasExited throws.
+        /// </summary>
+        private static Process[] StillRunning(IEnumerable<Process> processes)
+        {
+            var list = new List<Process>();
+            foreach (var p in processes)
+            {
+                if (IsRunning(p)) list.Add(p);
+                else p.Dispose();
+            }
+            return list.ToArray();
+        }
+
+        private static bool IsRunning(Process p)
+        {
+            var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.Id);
+            if (h == IntPtr.Zero)
+                return true; // can't tell (another user's session): assume it is running
+            try
+            {
+                return !GetExitCodeProcess(h, out uint code) || code == STILL_ACTIVE;
+            }
+            finally
+            {
+                CloseHandle(h);
+            }
+        }
+
+        /// <summary>True when the process is younger than <see cref="StartupGrace"/>: it may still be opening its window.</summary>
+        public static bool IsStarting(Process p)
+        {
+            var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.Id);
+            if (h == IntPtr.Zero) return false;
+            try
+            {
+                if (!GetProcessTimes(h, out long created, out _, out _, out _)) return false;
+                return DateTime.UtcNow - DateTime.FromFileTimeUtc(created) < StartupGrace;
+            }
+            finally
+            {
+                CloseHandle(h);
+            }
+        }
+
+        /// <summary>
+        /// False when this patcher may not close or end the process: it runs as Administrator (or as another user)
+        /// and the patcher does not. Windows then also drops the WM_CLOSE posted to its window.
+        /// </summary>
+        public static bool CanControl(Process p)
+        {
+            var h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION, false, p.Id);
+            if (h == IntPtr.Zero) return false;
+            CloseHandle(h);
+            return true;
+        }
 
         /// <summary>True when the process has no visible top-level window (AutoCal left running in the background).</summary>
         public static bool IsHidden(Process p)
         {
             try
             {
-                if (p.HasExited) return false;
-                bool anyVisible = false;
+                // Window enumeration needs no access to the process, so this also works for an elevated AutoCal.
                 foreach (var h in TopLevelWindows(p.Id))
-                    if (IsWindowVisible(h)) { anyVisible = true; break; }
-                return !anyVisible;
+                    if (IsWindowVisible(h)) return false;
+                return true;
             }
             catch
             {
                 return false;
             }
+        }
+
+        public static void DisposeAll(IEnumerable<Process> processes)
+        {
+            foreach (var p in processes) p.Dispose();
         }
 
         /// <summary>

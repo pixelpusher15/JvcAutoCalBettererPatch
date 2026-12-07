@@ -41,6 +41,8 @@ namespace JvcAutoCalBettererPatch
             PristineExeSha256 = "fae425d1a1dfbc9096e520be5577cec96b8987e602647bd5b72096fa22fee4ee",
             PristineSensorSha256 = "641ba6a2886446e4f1b01e2ef61b8b1970de25c45c26d077cc0a464426fe1d7c",
             PristineConfigSha256 = "83233e66d0f47f016ac44626c179f9006bdb15c22586ee737278a281a8e0a503",
+            PristineConfigText = "<?xml version=\"1.0\"?>\r\n<configuration>\r\n" +
+                "<startup><supportedRuntime version=\"v2.0.50727\"/></startup></configuration>\r\n",
             RunsOnNet35 = true,
         };
 
@@ -55,6 +57,8 @@ namespace JvcAutoCalBettererPatch
         public string PristineSensorSha256 { get; private set; }
         /// <summary>Only for targets whose .exe.config the patch may rewrite.</summary>
         public string PristineConfigSha256 { get; private set; }
+        /// <summary>JVC's original .exe.config, byte for byte (ASCII, no BOM), so it can be put back without a backup.</summary>
+        public string PristineConfigText { get; private set; }
         public bool RunsOnNet35 { get; private set; }
 
         public string ProcessName => Path.GetFileNameWithoutExtension(ExeName);
@@ -111,7 +115,7 @@ namespace JvcAutoCalBettererPatch
             if (target == null) return false;
             return File.Exists(Path.Combine(dir, target.ExeName + ".orig"))
                 || File.Exists(Path.Combine(dir, SensorDllName + ".orig"))
-                || File.Exists(Path.Combine(dir, target.ConfigName + ".orig"));
+                || (target.PristineConfigText != null && IsOurConfig(Path.Combine(dir, target.ConfigName)));
         }
 
         public static bool IsValidAutoCalDir(string dir)
@@ -161,17 +165,8 @@ namespace JvcAutoCalBettererPatch
                     if (File.Exists(target + ".orig"))
                         CheckTargetAndBackup(target, target + ".orig", sha, name, t);
                 }
-                if (t.PristineConfigSha256 != null)
-                {
-                    var config = Path.Combine(dir, t.ConfigName);
-                    if (File.Exists(config + ".orig"))
-                        CheckConfigAndBackup(config, config + ".orig", t);
-                }
-
                 bool restoredAny = false;
                 var names = new List<string> { t.ExeName, SensorDllName };
-                if (t.PristineConfigSha256 != null)
-                    names.Add(t.ConfigName);
                 foreach (var name in names)
                 {
                     var target = Path.Combine(dir, name);
@@ -180,6 +175,17 @@ namespace JvcAutoCalBettererPatch
                     {
                         File.Copy(backup, target, overwrite: true);
                         report.Steps.Add($"Restored original {name} from backup.");
+                        restoredAny = true;
+                    }
+                }
+
+                // The .exe.config goes last: AutoCal's original exe runs on either .NET.
+                if (t.PristineConfigText != null)
+                {
+                    var config = Path.Combine(dir, t.ConfigName);
+                    if (PutBackOriginalConfig(config, t))
+                    {
+                        report.Steps.Add($"Restored original {t.ConfigName}.");
                         restoredAny = true;
                     }
                 }
@@ -220,21 +226,19 @@ namespace JvcAutoCalBettererPatch
                 var exeOrig = exePath + ".orig";
                 var sensorOrig = sensorPath + ".orig";
                 var configPath = Path.Combine(options.AutoCalDir, t.ConfigName);
-                var configOrig = configPath + ".orig";
-                bool managesConfig = t.PristineConfigSha256 != null;
+                bool managesConfig = t.PristineConfigText != null;
 
                 // 1. Check the exact supported files BEFORE creating .orig, so .orig is never an already-patched
                 //    file and an old .orig never overwrites a newer AutoCal.
                 CheckTargetAndBackup(exePath, exeOrig, t.PristineExeSha256, t.ExeName, t);
                 CheckTargetAndBackup(sensorPath, sensorOrig, t.PristineSensorSha256, SensorDllName, t);
-                if (managesConfig)
-                    CheckConfigAndBackup(configPath, configOrig, t);
+                if (managesConfig && options.EnableArgyllCms)
+                    CheckConfigCanBeSwitched(configPath, t);
 
-                // 2. Ensure pristine backups exist (never overwrite existing .orig)
+                // 2. Ensure pristine backups exist (never overwrite existing .orig). JVC's .exe.config needs
+                //    none: its exact text is known (PristineConfigText).
                 BackUpOnce(exePath, exeOrig, t.ExeName, report);
                 BackUpOnce(sensorPath, sensorOrig, SensorDllName, report);
-                if (managesConfig)
-                    BackUpOnce(configPath, configOrig, t.ConfigName, report);
 
                 // 3. Stage ArgyllSensorBridge.dll and AutoCalWindowMask.dll (needed for metadata import when patching)
                 string bridgeSrc = typeof(ArgyllBridge).Assembly.Location;
@@ -270,7 +274,16 @@ namespace JvcAutoCalBettererPatch
                     report.Steps.Add("ArgyllCMS disabled; staging pristine " + SensorDllName);
                 }
 
-                // 5. Commit all staged files
+                // 5. Commit all staged files. Each step leaves AutoCal runnable if a later one fails:
+                //    - switching to .NET 4 goes first, because JVC's exe runs fine on .NET 4 but a bridge-patched
+                //      exe cannot start its meter screen on .NET 3.5;
+                //    - switching back to .NET 3.5 goes last, after the exe no longer needs the bridge.
+                if (managesConfig && options.EnableArgyllCms)
+                {
+                    WriteConfig(configPath, Net4Config);
+                    report.Steps.Add("Set " + t.ConfigName + " to start AutoCal 13 on .NET 4, which the ArgyllCMS bridge needs.");
+                }
+
                 if (options.EnableArgyllCms)
                     InstallDll(bridgeSrc, bridgeDst, BridgeDllName, report);
                 if (needsMaskDll)
@@ -279,19 +292,8 @@ namespace JvcAutoCalBettererPatch
                 File.Copy(exeTmp, exePath, overwrite: true);
                 File.Copy(sensorTmp, sensorPath, overwrite: true);
 
-                if (managesConfig)
-                {
-                    if (options.EnableArgyllCms)
-                    {
-                        File.WriteAllText(configPath, Net4Config, new UTF8Encoding(false));
-                        report.Steps.Add("Set " + t.ConfigName + " to start AutoCal 13 on .NET 4, which the ArgyllCMS bridge needs.");
-                    }
-                    else
-                    {
-                        File.Copy(configOrig, configPath, overwrite: true);
-                        report.Steps.Add("Kept JVC's original " + t.ConfigName + " (.NET 3.5).");
-                    }
-                }
+                if (managesConfig && !options.EnableArgyllCms && PutBackOriginalConfig(configPath, t))
+                    report.Steps.Add("Put back JVC's original " + t.ConfigName + " (.NET 3.5).");
 
                 report.Success = true;
             }
@@ -375,31 +377,46 @@ namespace JvcAutoCalBettererPatch
         }
 
         /// <summary>
-        /// The .exe.config is text, so there is no MVID to compare: the installed file must be JVC's original
-        /// or exactly the one this patcher writes, and any backup must be JVC's original.
+        /// Before switching AutoCal 13 to .NET 4: the installed .exe.config must be JVC's original, the one this
+        /// patcher writes, or missing. Anything else was edited by hand and is not overwritten.
         /// </summary>
-        private static void CheckConfigAndBackup(string target, string backup, AutoCalTarget t)
+        private static void CheckConfigCanBeSwitched(string path, AutoCalTarget t)
         {
-            var name = t.ConfigName;
-            if (File.Exists(backup) && !HasSha256(backup, t.PristineConfigSha256))
-                throw new InvalidOperationException(
-                    name + ".orig is not the official " + t.Name + " file. Reinstall " + t.Name +
-                    ", delete the .orig files, and patch again.");
-
-            if (!File.Exists(target))
-            {
-                if (File.Exists(backup)) return;
-                throw new InvalidOperationException(name + " is missing. Reinstall " + t.Name + " first.");
-            }
-
-            if (HasSha256(target, t.PristineConfigSha256))
+            if (!File.Exists(path) || HasSha256(path, t.PristineConfigSha256) || IsOurConfig(path))
                 return;
-            if (File.Exists(backup) && File.ReadAllText(target) == Net4Config)
-                return;
-
             throw new InvalidOperationException(
-                name + " has been changed by something other than this patcher. Nothing was changed: " +
-                "reinstall " + t.Name + " (or put back its original " + name + ") and patch again.");
+                t.ConfigName + " has been changed by something other than this patcher, so it was not replaced. " +
+                "Nothing was changed. Put back JVC's original " + t.ConfigName + " (or reinstall " + t.Name +
+                "), or untick ArgyllCMS, which doesn't need it.");
+        }
+
+        private static bool IsOurConfig(string path)
+        {
+            try { return File.Exists(path) && File.ReadAllText(path) == Net4Config; }
+            catch (IOException) { return false; }
+        }
+
+        /// <summary>
+        /// Puts JVC's .exe.config back when it is this patcher's .NET 4 one, or missing. A hand-edited config
+        /// is left alone. Returns true when it wrote the file.
+        /// </summary>
+        private static bool PutBackOriginalConfig(string path, AutoCalTarget t)
+        {
+            if (File.Exists(path) && !IsOurConfig(path))
+                return false;
+            WriteConfig(path, t.PristineConfigText);
+            return true;
+        }
+
+        private static void WriteConfig(string path, string text)
+        {
+            if (File.Exists(path))
+            {
+                var attrs = File.GetAttributes(path);
+                if ((attrs & System.IO.FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(path, attrs & ~System.IO.FileAttributes.ReadOnly);
+            }
+            File.WriteAllText(path, text, new UTF8Encoding(false));
         }
 
         private static bool HasSha256(string path, string expected)
@@ -535,7 +552,11 @@ namespace JvcAutoCalBettererPatch
 
                         PatchDoCalibLeo3Ld(FindMethod(doCalib, "DoCalib_LEO3_LD"), mApply, mClear, report);
 
-                        PrependCall(FindMethod(doCalib, "doCalib_FormClosing"), mClear);
+                        // Clear before and after AutoCal aborts the calibration thread: the worker may be
+                        // between loops and put a window up after the first Clear, or be aborted mid-write.
+                        var calibClosing = FindMethod(doCalib, "doCalib_FormClosing");
+                        PrependCall(calibClosing, mClear);
+                        AppendCallBeforeReturns(calibClosing, mClear);
                         report.Steps.Add("Patched doCalib.doCalib_FormClosing (back to a full-screen pattern if calibration is stopped).");
                     }
                 }
@@ -613,6 +634,24 @@ namespace JvcAutoCalBettererPatch
             var instrs = method.Body.Instructions;
             instrs.Insert(0, Instruction.Create(OpCodes.Call, callee));
             instrs.Insert(0, Instruction.Create(OpCodes.Ldarg_0));
+            method.Body.OptimizeBranches();
+        }
+
+        /// <summary>Puts "callee(this)" before every ret of a void instance method with no exception handlers.</summary>
+        private static void AppendCallBeforeReturns(MethodDef method, IMethod callee)
+        {
+            if (method.Body.HasExceptionHandlers)
+                throw new InvalidOperationException(method.FullName + " has exception handlers; expected none.");
+            method.Body.SimplifyBranches();
+            var rets = method.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+            if (rets.Count == 0)
+                throw new InvalidOperationException(method.FullName + " has no ret.");
+            foreach (var ret in rets)
+                InsertBefore(method.Body, ret, new[]
+                {
+                    Instruction.Create(OpCodes.Ldarg_0),
+                    Instruction.Create(OpCodes.Call, callee)
+                }, redirectBranches: true);
             method.Body.OptimizeBranches();
         }
 

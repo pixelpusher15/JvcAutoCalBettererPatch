@@ -31,6 +31,10 @@ namespace ArgyllSensorBridge
 
         private readonly ArgyllConfig _initialConfig;
         private volatile SpotreadSession _activeTestSession;
+        // Set when the dialog closes, so a Test Reading still putting up the white pattern doesn't go on to
+        // start spotread (and hold the meter) with no dialog behind it.
+        private readonly object _testLock = new object();
+        private bool _testCancelled;
 
         // Meter name for each port value ("0" = Auto, the meter on port 1), from the last scan
         private readonly System.Collections.Generic.Dictionary<string, string> _portNames =
@@ -89,7 +93,16 @@ namespace ArgyllSensorBridge
             BuildUi();
             LoadFromConfig(_initialConfig);
             Shown += (s, e) => RefreshMetersAsync();
-            FormClosing += (s, e) => _activeTestSession?.ForceStop();
+            FormClosing += (s, e) =>
+            {
+                SpotreadSession active;
+                lock (_testLock)
+                {
+                    _testCancelled = true;
+                    active = _activeTestSession;
+                }
+                active?.ForceStop();
+            };
         }
 
         private void BuildUi()
@@ -584,7 +597,11 @@ namespace ArgyllSensorBridge
 
                         using (var s = new SpotreadSession(cfg))
                         {
-                            _activeTestSession = s;
+                            lock (_testLock)
+                            {
+                                if (_testCancelled) return;
+                                _activeTestSession = s;
+                            }
                             try
                             {
                                 if (!s.Start()) { err = s.LastError; return; }
@@ -656,8 +673,10 @@ namespace ArgyllSensorBridge
                 MessageBox.Show(this, "ArgyllCMS spotread.exe was not found at:\n" + spotread + "\n\nPlease re-run JVC AutoCal Betterer Patch to download ArgyllCMS.", "ArgyllCMS Missing", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
+            // Only a correction the picked meter will be given must exist. A spectrometer (or a Klein with a .ccss)
+            // ignores it, and its correction controls are greyed out, so the user couldn't clear it anyway.
             var corr = cfg.ResolveCorrectionPath();
-            if (!string.IsNullOrEmpty(corr) && !File.Exists(corr))
+            if (MeterKinds.UsesCorrection(CurrentMeterKind(), corr) && !File.Exists(corr))
             {
                 MessageBox.Show(this, "The selected correction file does not exist:\n" + corr, "Invalid Correction File", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
