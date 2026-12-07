@@ -26,10 +26,18 @@ namespace JvcAutoCalBettererPatch
         private ProgressBar _progress;
         private TextBox _txtLog;
 
+        private TableLayoutPanel _root;
         private bool _busy;
 
         public MainForm(string initialDir = null)
         {
+            SuspendLayout();
+            // All pixel sizes below are written for 96 DPI. The app is DPI-aware (app.manifest),
+            // so fonts already render larger on scaled displays; Dpi auto-scaling grows the
+            // window, fixed heights and offsets to match instead of clipping the layout.
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+
             Text = "JVC AutoCal Betterer Patch — NZ500/NZ700 10% Windows + ArgyllCMS";
             StartPosition = FormStartPosition.CenterScreen;
             MinimumSize = new Size(700, 560);
@@ -38,18 +46,40 @@ namespace JvcAutoCalBettererPatch
             BackColor = Color.FromArgb(246, 248, 250);
 
             BuildUi();
+            ResumeLayout(false);
             PopulateDefaults(initialDir);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            FitToContent();
+        }
+
+        // Grow the window so nothing is clipped at the current DPI and font size
+        // (the labels and button row don't wrap), capped to the screen's working area.
+        private void FitToContent()
+        {
+            var pref = _root.GetPreferredSize(Size.Empty);
+            var frame = Size - ClientSize;
+            var work = Screen.FromControl(this).WorkingArea;
+            int w = Math.Min(Math.Max(ClientSize.Width, pref.Width), work.Width - frame.Width);
+            int h = Math.Min(Math.Max(ClientSize.Height, pref.Height), work.Height - frame.Height);
+            ClientSize = new Size(w, h);
+            MinimumSize = new Size(Width, Math.Min(Height, MinimumSize.Height));
+            CenterToScreen();
         }
 
         private void BuildUi()
         {
-            var root = new TableLayoutPanel
+            var root = _root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
                 RowCount = 5,
                 Padding = new Padding(14, 12, 14, 12)
             };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Header
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // AutoCal dir
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Patches
@@ -136,7 +166,7 @@ namespace JvcAutoCalBettererPatch
 
             _chkScorpioWindows = new CheckBox
             {
-                Text = "Enable 10%–50% test pattern windows on NZ500 & NZ700 (unlocks DD mask registers 304–311)",
+                Text = "Enable 10%–50% test pattern windows on NZ500 && NZ700 (unlocks DD mask registers 304–311)",
                 Checked = true,
                 AutoSize = true,
                 Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
@@ -154,7 +184,7 @@ namespace JvcAutoCalBettererPatch
 
             _chkEnableArgyll = new CheckBox
             {
-                Text = "Enable ArgyllCMS meter workflow inside AutoCal (prompts for meter, mode & .ccss/.ccmx on sensor select)",
+                Text = "Enable ArgyllCMS meter workflow inside AutoCal (prompts for meter, mode && .ccss/.ccmx on sensor select)",
                 Checked = true,
                 AutoSize = true,
                 Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),

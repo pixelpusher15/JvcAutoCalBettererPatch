@@ -110,7 +110,7 @@ namespace ArgyllSensorBridge
             // Settings grid
             var grp = new GroupBox
             {
-                Text = "Instrument & Calibration Options (spotread)",
+                Text = "Instrument && Calibration Options (spotread)",
                 Dock = DockStyle.Fill,
                 Padding = new Padding(10, 8, 10, 8)
             };
