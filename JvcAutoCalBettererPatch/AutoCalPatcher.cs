@@ -75,7 +75,12 @@ namespace JvcAutoCalBettererPatch
         public static AutoCalTarget Detect(string dir)
         {
             if (!IsUsableDir(dir)) return null;
-            return All.FirstOrDefault(t => GetExeFileVersion(Path.Combine(dir, t.ExeName)) == t.ExeFileVersion);
+            return All.FirstOrDefault(t => GetExeFileVersion(Path.Combine(dir, t.ExeName)) == t.ExeFileVersion)
+                // An exe with no readable version (missing, or damaged by a failed copy) next to this patcher's
+                // pristine backup is still that build, so it can be repaired or restored from the backup.
+                ?? All.FirstOrDefault(t =>
+                    GetExeFileVersion(Path.Combine(dir, t.ExeName)) == null &&
+                    GetExeFileVersion(Path.Combine(dir, t.ExeName + ".orig")) == t.ExeFileVersion);
         }
 
         /// <summary>The exe's file version (e.g. "1.11.0.0"), or null when it is missing or unreadable.</summary>
@@ -83,7 +88,8 @@ namespace JvcAutoCalBettererPatch
         {
             try
             {
-                return File.Exists(exePath) ? FileVersionInfo.GetVersionInfo(exePath).FileVersion?.Trim() : null;
+                var v = File.Exists(exePath) ? FileVersionInfo.GetVersionInfo(exePath).FileVersion?.Trim() : null;
+                return string.IsNullOrEmpty(v) ? null : v;
             }
             catch
             {
@@ -219,6 +225,7 @@ namespace JvcAutoCalBettererPatch
                         report.Steps.Add($"Restored original {t.ConfigName}.");
                         restoredAny = true;
                     }
+                    RemoveOldConfigBackup(config, t, report);
                 }
 
                 if (!restoredAny)
@@ -325,6 +332,8 @@ namespace JvcAutoCalBettererPatch
 
                 if (managesConfig && !options.EnableArgyllCms && PutBackOriginalConfig(configPath, t))
                     report.Steps.Add("Put back JVC's original " + t.ConfigName + " (.NET 3.5).");
+                if (managesConfig)
+                    RemoveOldConfigBackup(configPath, t, report);
 
                 report.Success = true;
             }
@@ -392,8 +401,10 @@ namespace JvcAutoCalBettererPatch
                 if (!File.Exists(target) || HasSha256(target, expectedSha256))
                     return;
 
+                // A file that isn't a readable .NET module at all (truncated by a failed copy, say) is damaged, not
+                // a newer AutoCal: replacing it from the pristine backup is exactly what the backup is for.
                 var targetMvid = ReadMvid(target);
-                if (targetMvid == null || targetMvid != ReadMvid(backup))
+                if (targetMvid != null && targetMvid != ReadMvid(backup))
                     throw new InvalidOperationException(
                         name + " has changed since it was backed up (was AutoCal updated or reinstalled?). " +
                         "Nothing was changed: the old backup will not be copied over it. " +
@@ -423,8 +434,31 @@ namespace JvcAutoCalBettererPatch
 
         private static bool IsOurConfig(string path)
         {
+            // Any failure to read (locked, no permission) means "not known to be ours"; this runs from the
+            // window's status refresh, where an exception would crash the patcher.
             try { return File.Exists(path) && File.ReadAllText(path) == Net4Config; }
-            catch (IOException) { return false; }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// The first AutoCal 13 build of this patcher backed the .exe.config up as .orig; the original text is now
+        /// built in, so a .orig that is JVC's exact file is no longer needed. Anything else is left alone.
+        /// </summary>
+        private static void RemoveOldConfigBackup(string configPath, AutoCalTarget t, PatchReport report)
+        {
+            var old = configPath + ".orig";
+            try
+            {
+                if (File.Exists(old) && HasSha256(old, t.PristineConfigSha256))
+                {
+                    File.Delete(old);
+                    report.Steps.Add("Removed " + t.ConfigName + ".orig from an earlier version of this patcher (no longer needed).");
+                }
+            }
+            catch
+            {
+                // Harmless if it stays.
+            }
         }
 
         /// <summary>

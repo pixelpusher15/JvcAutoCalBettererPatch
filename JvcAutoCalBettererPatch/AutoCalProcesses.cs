@@ -38,6 +38,7 @@ namespace JvcAutoCalBettererPatch
         private const uint PROCESS_QUERY_INFORMATION = 0x0400;
         private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         private const uint STILL_ACTIVE = 259;
+        private const int ERROR_ACCESS_DENIED = 5;
 
         /// <summary>An AutoCal younger than this may simply not have shown its window yet.</summary>
         private static readonly TimeSpan StartupGrace = TimeSpan.FromSeconds(20);
@@ -79,7 +80,11 @@ namespace JvcAutoCalBettererPatch
         {
             var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.Id);
             if (h == IntPtr.Zero)
-                return true; // can't tell (another user's session): assume it is running
+            {
+                // Access denied: it exists but belongs to someone this patcher can't query, so treat it as running.
+                // Anything else (the ID no longer exists) means it exited after the process list was taken.
+                return Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED;
+            }
             try
             {
                 return !GetExitCodeProcess(h, out uint code) || code == STILL_ACTIVE;
@@ -113,7 +118,8 @@ namespace JvcAutoCalBettererPatch
         public static bool CanControl(Process p)
         {
             var h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION, false, p.Id);
-            if (h == IntPtr.Zero) return false;
+            if (h == IntPtr.Zero)
+                return Marshal.GetLastWin32Error() != ERROR_ACCESS_DENIED; // otherwise it has just exited: nothing to stop
             CloseHandle(h);
             return true;
         }

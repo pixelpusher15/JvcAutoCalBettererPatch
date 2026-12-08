@@ -150,6 +150,7 @@ namespace JvcAutoCalBettererPatch
             };
             _cmbAutoCalDir.DrawItem += CmbAutoCalDir_DrawItem;
             _cmbAutoCalDir.TextChanged += CmbAutoCalDir_TextChanged;
+            _cmbAutoCalDir.SelectionChangeCommitted += CmbAutoCalDir_SelectionChangeCommitted;
             _btnBrowseDir = new Button { Text = "Browse...", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
             _btnBrowseDir.Click += BtnBrowseDir_Click;
 
@@ -384,7 +385,7 @@ namespace JvcAutoCalBettererPatch
                     ? "Valid " + target.Name + " detected (original .orig backups present — safe to re-patch or restore)."
                     : "Valid " + target.Name + " detected (automatic .orig backups will be created before patching).";
                 _lblDirStatus.ForeColor = Color.DarkGreen;
-                _btnRestore.Enabled = hasBak;
+                _btnRestore.Enabled = hasBak && !_busy;
                 _btnApplyPatch.Enabled = !_busy;
                 _btnLaunchAutoCal.Visible = hasBak; // patched (or patched before): ready to run
             }
@@ -448,22 +449,35 @@ namespace JvcAutoCalBettererPatch
         }
 
         /// <summary>
-        /// An AutoCal this patch doesn't support stays in the list, greyed out, so it's clear it was found, but it
-        /// can't be picked: the previous choice comes back and the status line says why.
+        /// Typing, Browse and the starting folder are taken as given: the status line says what is there, and Apply
+        /// is disabled unless it is a supported AutoCal. The text is not matched against the list's selection,
+        /// which the combo box updates after raising this event.
         /// </summary>
         private void CmbAutoCalDir_TextChanged(object sender, EventArgs e)
         {
             if (_revertingDir) return;
-            // Only a pick the user makes is refused. A starting folder (before the window exists) has nothing to
-            // go back to: it just shows why it can't be patched, with Apply disabled.
-            if (IsHandleCreated && _cmbAutoCalDir.SelectedItem is AutoCalInstall picked && !picked.IsSupported)
-            {
-                // Changing the text from inside its own change event confuses the combo box; do it right after.
-                BeginInvoke((Action)(() => RejectUnsupported(picked)));
-                return;
-            }
-            _lastAcceptedDir = _cmbAutoCalDir.Text;
+            if (AutoCalTarget.Detect(_cmbAutoCalDir.Text.Trim()) != null)
+                _lastAcceptedDir = _cmbAutoCalDir.Text;
             RefreshDirStatus();
+        }
+
+        /// <summary>
+        /// An AutoCal this patch doesn't support stays in the list, greyed out, so it's clear it was found, but
+        /// picking it from the list (mouse or arrow keys) is refused: the last supported folder comes back and the
+        /// status line says why. Only a full pick counts; Windows also selects list entries while a path is typed.
+        /// </summary>
+        private void CmbAutoCalDir_SelectionChangeCommitted(object sender, EventArgs e)
+        {
+            if (!(_cmbAutoCalDir.SelectedItem is AutoCalInstall picked) || picked.IsSupported)
+                return;
+            // Changing the text from inside the combo box's own events confuses it; do it right after.
+            BeginInvoke((Action)(() =>
+            {
+                if (IsDisposed) return;
+                if (!string.Equals(_cmbAutoCalDir.Text.Trim(), picked.Dir, StringComparison.OrdinalIgnoreCase))
+                    return; // the user typed on past the entry Windows had matched
+                RejectUnsupported(picked);
+            }));
         }
 
         private void RejectUnsupported(AutoCalInstall picked)
@@ -603,10 +617,10 @@ namespace JvcAutoCalBettererPatch
                     Log("PATCH COMPLETE!");
 
                     var target = AutoCalTarget.Detect(dir);
-                    string msg = "JVC " + target.Name + " has been patched successfully!\n\nNext steps inside AutoCal:";
-                    if (_chkEnableArgyll.Checked)
+                    string msg = "JVC " + (target?.Name ?? "AutoCal") + " has been patched successfully!\n\nNext steps inside AutoCal:";
+                    if (options.EnableArgyllCms)
                         msg += "\n• On the Sensor screen, click the new 'ArgyllCMS' button to pick your meter, mode, and .ccss/.ccmx correction.";
-                    if (_chkScorpioWindows.Checked)
+                    if (options.EnableScorpioWindows)
                         msg += target == AutoCalTarget.V13
                             ? "\n• On the Install the Sensor screen (NZ7/NZ8/NZ9), choose the window size: 10% (default), 25% or 100%. Aim the meter at the window shown."
                             : "\n• On the Placement screen, choose your window size (defaults to 10%).";
@@ -628,6 +642,7 @@ namespace JvcAutoCalBettererPatch
             finally
             {
                 SetBusy(false);
+                RefreshDirStatus(); // also after a failure: .orig backups may already have been made
             }
 
             // Only once no longer busy: LaunchAutoCal ignores clicks while a patch is in progress.
@@ -650,9 +665,9 @@ namespace JvcAutoCalBettererPatch
             var report = AutoCalPatcher.RestoreOriginals(dir);
             foreach (var s in report.Steps) Log("[OK] " + s);
 
+            RefreshDirStatus(); // also after a failure: some files may already have been put back
             if (report.Success)
             {
-                RefreshDirStatus();
                 MessageBox.Show(this, "The original AutoCal files have been restored.", "Restore Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             else
@@ -863,7 +878,7 @@ namespace JvcAutoCalBettererPatch
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = Application.ExecutablePath,
-                    Arguments = "\"" + dir.TrimEnd('\\') + "\"" +
+                    Arguments = QuoteArgument(dir) +
                         (_chkScorpioWindows.Checked ? "" : " --no-windows") +
                         (_chkUnlockAllModes.Checked ? "" : " --no-all-modes") +
                         (_chkEnableArgyll.Checked ? "" : " --no-argyll"),
@@ -877,6 +892,16 @@ namespace JvcAutoCalBettererPatch
                 Log("Elevation cancelled or failed: " + ex.Message);
             }
             return false;
+        }
+
+        /// <summary>
+        /// Quotes a path for a command line. Backslashes right before the closing quote are doubled, as Windows'
+        /// argument parsing requires, so "C:\" stays C:\ instead of turning into an escaped quote (or into "C:").
+        /// </summary>
+        private static string QuoteArgument(string path)
+        {
+            int trailing = path.Length - path.TrimEnd('\\').Length;
+            return "\"" + path + new string('\\', trailing) + "\"";
         }
 
         private static bool CanWriteToDirectory(string dir)
@@ -914,6 +939,13 @@ namespace JvcAutoCalBettererPatch
             _btnRestore.Enabled = !busy && AutoCalPatcher.HasBackups(_cmbAutoCalDir.Text.Trim());
             _btnUpdateArgyll.Enabled = !busy && _chkEnableArgyll.Checked;
             _btnLaunchAutoCal.Enabled = !busy;
+            // The folder and options are fixed for the run: the patch, its success message and "Launch now?"
+            // all use what was chosen when Apply was clicked.
+            _cmbAutoCalDir.Enabled = !busy;
+            _btnBrowseDir.Enabled = !busy;
+            _chkScorpioWindows.Enabled = !busy;
+            _chkUnlockAllModes.Enabled = !busy && _chkScorpioWindows.Checked;
+            _chkEnableArgyll.Enabled = !busy;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
         }
 

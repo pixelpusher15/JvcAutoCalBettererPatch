@@ -132,11 +132,28 @@ namespace AutoCalWindowMask
             if (setRegister == null)
                 return;
 
+            WaitForReplyInFlight(mainCtrl.GetType());
+
             for (int i = 0; i < values.Length; i++)
                 setRegister.Invoke(mainCtrl, new object[] { (byte)0, FirstRegister + i, values[i], true });
 
             // AutoCal 14 waits this long after changing the mask before it measures.
             Thread.Sleep(200);
+        }
+
+        /// <summary>
+        /// When AutoCal stops a calibration, its thread can be aborted after sending a projector command but before
+        /// the reply. AutoCal's static rcv_flag stays set until that reply (or its timeout) arrives, and a command
+        /// sent meanwhile is dropped while the stale reply is taken as its answer: one window register would stay
+        /// as it was. Waiting for the flag to clear, at most 2 seconds, avoids that. Normally it is already clear.
+        /// </summary>
+        private static void WaitForReplyInFlight(Type appControl)
+        {
+            var flag = appControl.GetField("rcv_flag", AnyMember);
+            if (flag == null || !flag.IsStatic)
+                return;
+            for (int waited = 0; waited < 2000 && flag.GetValue(null) is bool busy && busy; waited += 20)
+                Thread.Sleep(20);
         }
 
         /// <summary>NZ7, NZ8 and NZ9 only: AutoCal 13 sets b_leo3_lazor_flag for exactly those three.</summary>

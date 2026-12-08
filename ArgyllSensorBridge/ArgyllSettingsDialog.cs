@@ -34,7 +34,9 @@ namespace ArgyllSensorBridge
         // Set when the dialog closes, so a Test Reading still putting up the white pattern doesn't go on to
         // start spotread (and hold the meter) with no dialog behind it.
         private readonly object _testLock = new object();
-        private bool _testCancelled;
+        private volatile bool _testCancelled;
+        private Task _testTask;          // the running Test Reading, if any
+        private bool _closeAfterTest;
 
         // Meter name for each port value ("0" = Auto, the meter on port 1), from the last scan
         private readonly System.Collections.Generic.Dictionary<string, string> _portNames =
@@ -102,6 +104,26 @@ namespace ArgyllSensorBridge
                     active = _activeTestSession;
                 }
                 active?.ForceStop();
+
+                // A Test Reading still has the projector: it is putting up or taking down the white pattern and
+                // switching laser dynamic control. Stay open until it has finished, so its cleanup can't run at the
+                // same time as AutoCal's next screen setting the projector up for calibration.
+                var test = _testTask;
+                if (test != null && !test.IsCompleted)
+                {
+                    e.Cancel = true;
+                    if (!_closeAfterTest)
+                    {
+                        _closeAfterTest = true;
+                        SetStatus("Stopping the test reading...", Color.FromArgb(40, 90, 160));
+                        _btnCancel.Enabled = false;
+                        test.ContinueWith(_ =>
+                        {
+                            try { BeginInvoke((Action)Close); }
+                            catch (InvalidOperationException) { /* already gone */ }
+                        });
+                    }
+                }
             };
         }
 
@@ -582,11 +604,12 @@ namespace ArgyllSensorBridge
                 string whyNoWhite = null;
                 SpotreadFallbacks learned = null;
                 string[] notes = new string[0];
-                await Task.Run(() =>
+                await (_testTask = Task.Run(() =>
                 {
                     try
                     {
                         showedWhite = ProjectorPattern.ShowWhite(out whyNoWhite);
+                        if (_testCancelled) return; // closed while the pattern went up: clean up straight away
                         if (showedWhite)
                             System.Threading.Thread.Sleep(1500); // let the pattern and laser settle
                         var msg = showedWhite
@@ -620,7 +643,7 @@ namespace ArgyllSensorBridge
                         if (showedWhite)
                             ProjectorPattern.Clear();
                     }
-                });
+                }));
 
                 if (IsDisposed) return;
 

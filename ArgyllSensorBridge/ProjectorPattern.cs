@@ -19,7 +19,11 @@ namespace ArgyllSensorBridge
         private static bool _dynamicOff;
 
         /// <summary>Returns AutoCal's AppControl when it is connected to the projector, otherwise null.</summary>
-        private static object GetConnectedMainCtrl(out string whyNot)
+        /// <remarks>
+        /// With <paramref name="requireReady"/> false, a connection AutoCal has flagged after a failed command still
+        /// counts: cleanup must still try to put the projector back.
+        /// </remarks>
+        private static object GetConnectedMainCtrl(out string whyNot, bool requireReady = true)
         {
             whyNot = null;
             var mainCtrl = Assembly.GetEntryAssembly()?.GetType("AppCtrl.Program")?.GetField("mainCtrl", Flags)?.GetValue(null);
@@ -31,7 +35,7 @@ namespace ArgyllSensorBridge
             var t = mainCtrl.GetType();
             bool connected = t.GetProperty("OkNetWork", Flags)?.GetValue(mainCtrl) is bool ok && ok;
             string state = t.GetField("process_type", Flags)?.GetValue(mainCtrl)?.ToString();
-            if (!connected || state != "DO")
+            if (!connected || (requireReady && state != "DO"))
             {
                 whyNot = "AutoCal is not connected to the projector";
                 return null;
@@ -93,7 +97,9 @@ namespace ArgyllSensorBridge
         {
             lock (Gate)
             {
-                var mainCtrl = GetConnectedMainCtrl(out _);
+                // Not only when AutoCal is ready: a failed white pattern leaves its connection flagged, and the
+                // dynamic control setting ShowWhite turned off must still go back on the projector.
+                var mainCtrl = GetConnectedMainCtrl(out _, requireReady: false);
                 if (mainCtrl == null) return;
                 var t = mainCtrl.GetType();
                 try
