@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace ArgyllSensorBridge
@@ -23,8 +24,34 @@ namespace ArgyllSensorBridge
         /// <summary>Optional path to .ccss or .ccmx meter correction file (-X)</summary>
         public string CorrectionFile { get; set; } = "";
 
-        /// <summary>CIE Observer (-Q): "1931_2", "1964_10", "2015_2", "2015_10", "1955_2", "1978_2", "shaw"</summary>
-        public string Observer { get; set; } = "1931_2";
+        /// <summary>CIE Observer: <see cref="Observer1931"/> or <see cref="Observer2015"/> (-Q 2015_2).</summary>
+        public string Observer { get; set; } = Observer1931;
+
+        public const string Observer1931 = "1931_2";
+        public const string Observer2015 = "2015_2";
+        /// <summary>ArgyllCMS before 3.5 names the same CIE 2015 2° observer "2012_2" and refuses "2015_2".</summary>
+        public const string Observer2015OldName = "2012_2";
+
+        /// <summary>
+        /// The observer the settings file had, when it is no longer offered and 1931 was put in its place
+        /// (shown once in the dialog). Not saved.
+        /// </summary>
+        [ScriptIgnore]
+        public string ReplacedObserver { get; private set; }
+
+        /// <summary>
+        /// Only the 1931 and 2015 2° observers are offered: AutoCal's targets are 1931 values, and the bridge
+        /// adapts 2015 readings to them (<see cref="ObserverAdaptation"/>). Anything else saved by an older
+        /// version falls back to 1931.
+        /// </summary>
+        public static string NormalizeObserver(string observer)
+        {
+            return string.Equals((observer ?? "").Trim(), Observer2015, StringComparison.OrdinalIgnoreCase)
+                ? Observer2015
+                : Observer1931;
+        }
+
+        public bool Uses2015Observer => NormalizeObserver(Observer) == Observer2015;
 
         /// <summary>-H High-resolution 3.3nm spectral mode (i1Pro/ColorMunki)</summary>
         public bool HighRes { get; set; } = false;
@@ -105,6 +132,10 @@ namespace ArgyllSensorBridge
                 // Older versions saved the then-default Display mode for everyone; move those to Projector once.
                 if (cfg.SettingsVersion < CurrentSettingsVersion && string.Equals(cfg.MeasureMode, "e", StringComparison.OrdinalIgnoreCase))
                     cfg.MeasureMode = "p";
+                var savedObserver = (cfg.Observer ?? "").Trim();
+                cfg.Observer = NormalizeObserver(savedObserver);
+                if (savedObserver.Length > 0 && !string.Equals(savedObserver, cfg.Observer, StringComparison.OrdinalIgnoreCase))
+                    cfg.ReplacedObserver = savedObserver;
                 return cfg;
             }
             catch
@@ -160,11 +191,7 @@ namespace ArgyllSensorBridge
             if (PortIndex > 0)
                 args.Add("-c " + PortIndex);
 
-            var corr = ResolveCorrectionPath(baseDir);
-            if (fallbacks != null && fallbacks.DropCorrection)
-                corr = null;
-            if (!MeterKinds.UsesCorrection(kind, corr))
-                corr = null;
+            var corr = EffectiveCorrection(baseDir, fallbacks, kind);
 
             bool useDisplayType = MeterKinds.UsesDisplayType(kind) && !(fallbacks != null && fallbacks.DropDisplayType);
             if (!string.IsNullOrEmpty(corr))
@@ -176,12 +203,8 @@ namespace ArgyllSensorBridge
                 args.Add("-y " + DisplayType.Trim());
             }
 
-            if (!string.IsNullOrWhiteSpace(Observer) &&
-                !string.Equals(Observer.Trim(), "1931_2", StringComparison.OrdinalIgnoreCase))
-            {
-                var obs = Observer.Trim();
-                args.Add(obs.Contains(" ") ? "-Q \"" + obs + "\"" : "-Q " + obs);
-            }
+            if (ObserverInEffect(baseDir, fallbacks))
+                args.Add("-Q " + (fallbacks != null && fallbacks.UseOldObserverName ? Observer2015OldName : Observer2015));
 
             if (HighRes)
                 args.Add("-H");
@@ -192,10 +215,60 @@ namespace ArgyllSensorBridge
             if (NonAdaptive)
                 args.Add("-Y A");
 
-            if (!string.IsNullOrWhiteSpace(ExtraArgs))
-                args.Add(ExtraArgs.Trim());
+            var extra = StripObserverArg(ExtraArgs, out _);
+            if (!string.IsNullOrWhiteSpace(extra))
+                args.Add(extra.Trim());
 
             return string.Join(" ", args);
+        }
+
+        private string EffectiveCorrection(string baseDir, SpotreadFallbacks fallbacks, MeterKind kind)
+        {
+            var corr = ResolveCorrectionPath(baseDir);
+            if (fallbacks != null && fallbacks.DropCorrection)
+                return null;
+            return MeterKinds.UsesCorrection(kind, corr) ? corr : null;
+        }
+
+        /// <summary>
+        /// spotread only changes observer for spectral data: a spectrometer, or a colorimeter given a .ccss.
+        /// A .ccmx is a fixed 1931 matrix. Without a correction a colorimeter isn't relied on to change observer.
+        /// </summary>
+        public static bool ObserverCanChange(MeterKind kind, string correctionPath)
+        {
+            if (kind == MeterKind.Spectrometer) return true;
+            if (kind == MeterKind.Klein) return false;
+            return !string.IsNullOrWhiteSpace(correctionPath) &&
+                   correctionPath.Trim().EndsWith(".ccss", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when spotread is given the 2015 observer, so its readings must be adapted to AutoCal's 1931 targets.
+        /// BuildSpotreadArgs and the reading adaptation both use this, so they can't disagree.
+        /// </summary>
+        public bool ObserverInEffect(string baseDir, SpotreadFallbacks fallbacks)
+        {
+            if (!Uses2015Observer || (fallbacks != null && fallbacks.DropObserver))
+                return false;
+            var kind = MeterKinds.Classify(MeterName);
+            return ObserverCanChange(kind, EffectiveCorrection(baseDir, fallbacks, kind));
+        }
+
+        // -Q with its value ("-Q 2015_2", "-Q2015_2", "-Q \"my.cmf\""); a following option is not taken as the value.
+        private static readonly Regex ObserverArgRegex =
+            new Regex(@"(?<!\S)-Q(?:\s*(?:""[^""]*""|(?!-)\S+))?", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Removes any -Q from the extra arguments: the observer comes only from the Observer setting, which also
+        /// decides whether readings are adapted. <paramref name="removed"/> says whether there was one.
+        /// </summary>
+        public static string StripObserverArg(string extraArgs, out bool removed)
+        {
+            removed = false;
+            if (string.IsNullOrWhiteSpace(extraArgs)) return extraArgs ?? "";
+            var stripped = ObserverArgRegex.Replace(extraArgs, "");
+            removed = stripped != extraArgs;
+            return removed ? Regex.Replace(stripped, @"\s{2,}", " ").Trim() : extraArgs;
         }
 
         internal static string PrettyPrintJson(string json)

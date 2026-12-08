@@ -18,6 +18,12 @@ namespace ArgyllSensorBridge
         public double ChromaticityX => (X + Y + Z) > 1e-9 ? X / (X + Y + Z) : 0;
         public double ChromaticityY => (X + Y + Z) > 1e-9 ? Y / (X + Y + Z) : 0;
         public string RawLine { get; set; }
+
+        /// <summary>True when the meter read with the CIE 2015 observer and X/Y/Z were adapted to AutoCal's 1931 targets.</summary>
+        public bool AdaptedFrom2015 { get; set; }
+        /// <summary>The chromaticity the meter measured, before any observer adaptation.</summary>
+        public double MeasuredChromaticityX { get; set; }
+        public double MeasuredChromaticityY { get; set; }
     }
 
     public sealed class DetectedMeter
@@ -44,6 +50,15 @@ namespace ArgyllSensorBridge
         public bool DropCorrection { get; private set; }
         /// <summary>The meter doesn't know the selected display type: leave -y out.</summary>
         public bool DropDisplayType { get; private set; }
+        /// <summary>This ArgyllCMS (before 3.5) calls the CIE 2015 2° observer "2012_2".</summary>
+        public bool UseOldObserverName { get; private set; }
+        /// <summary>spotread or the meter refused the observer: read with CIE 1931 and don't adapt.</summary>
+        public bool DropObserver { get; private set; }
+
+        /// <summary>True when a learned fallback changed a setting the dialog shows.</summary>
+        public bool ChangesSettings => UseDisplayMode || DropCorrection || DropDisplayType || DropObserver;
+
+        private static readonly Regex VersionRegex = new Regex(@"Version\s+(\d+)\.(\d+)", RegexOptions.Compiled);
 
         /// <summary>
         /// Looks for a refused option in spotread's output. Returns true, with a note for the user, when
@@ -54,6 +69,31 @@ namespace ArgyllSensorBridge
             note = null;
             if (string.IsNullOrEmpty(output)) return false;
             args = args ?? "";
+
+            // ArgyllCMS before 3.5 doesn't know "2015_2": it takes it for a .cmf file name and prints its usage
+            // text (with its version) without saying why. The same observer is "2012_2" there.
+            bool usage = output.IndexOf("usage: spotread", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!UseOldObserverName && !DropObserver && args.Contains("-Q " + ArgyllConfig.Observer2015) && usage)
+            {
+                var v = VersionRegex.Match(output);
+                if (v.Success && (int.Parse(v.Groups[1].Value) < 3 ||
+                                  (int.Parse(v.Groups[1].Value) == 3 && int.Parse(v.Groups[2].Value) < 5)))
+                {
+                    UseOldObserverName = true;
+                    note = "This ArgyllCMS version names the CIE 2015 observer \"2012_2\", so that name is used.";
+                    return true;
+                }
+            }
+
+            // The usage text itself mentions "Observer", so only an error outside it counts. After the old name was
+            // tried, a second usage text means this spotread knows neither name.
+            if (!DropObserver && args.Contains("-Q ") &&
+                (usage ? UseOldObserverName : output.IndexOf("observer", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                DropObserver = true;
+                note = "This meter or ArgyllCMS version can't use the CIE 2015 observer, so readings use CIE 1931.";
+                return true;
+            }
 
             if (!UseDisplayMode && args.Contains("-p") &&
                 output.IndexOf("Need telephoto spot capability", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -126,6 +166,7 @@ namespace ArgyllSensorBridge
         private volatile bool _repositionPending;
         private string _lastStartOutput;
         private bool _disposed;
+        private volatile bool _adapt2015;
 
         public string LastError { get; private set; }
         public string InstrumentSummary { get; private set; }
@@ -185,20 +226,39 @@ namespace ArgyllSensorBridge
         /// </summary>
         private bool StartLocked()
         {
-            for (int attempt = 0; attempt < 4; attempt++)
+            for (int attempt = 0; attempt < 6; attempt++)
             {
                 var args = _config.BuildSpotreadArgs(_baseDir, _fallbacks);
                 if (StartOnce(args))
+                {
+                    _adapt2015 = _config.ObserverInEffect(_baseDir, _fallbacks);
+                    if (_config.Uses2015Observer && !_adapt2015 && !_fallbacks.DropObserver)
+                        AddNote(ObserverNotUsedNote);
+                    ArgyllConfig.StripObserverArg(_config.ExtraArgs, out bool hadObserverArg);
+                    if (hadObserverArg)
+                        AddNote(ExtraObserverNote);
                     return true;
+                }
                 if (_cancelled || _disposed)
                     return false;
                 if (!_fallbacks.LearnFrom(_lastStartOutput, args, out var note))
                     return false;
                 Log("Retrying spotread: " + note);
-                if (!_adjustmentNotes.Contains(note))
-                    _adjustmentNotes.Add(note);
+                AddNote(note);
             }
             return false;
+        }
+
+        public const string ObserverNotUsedNote =
+            "The CIE 2015 observer needs a spectrometer or a .ccss correction, so readings use CIE 1931.";
+        public const string ExtraObserverNote =
+            "-Q in Extra spotread args is ignored: pick the observer in the Observer list.";
+
+        private void AddNote(string note)
+        {
+            Log("Note: " + note);
+            if (!_adjustmentNotes.Contains(note))
+                _adjustmentNotes.Add(note);
         }
 
         private bool StartOnce(string args)
@@ -357,6 +417,14 @@ namespace ArgyllSensorBridge
                             double x = Math.Max(1e-6, rawX * scale);
                             double y = Math.Max(1e-6, rawY * scale);
                             double z = Math.Max(1e-6, rawZ * scale);
+                            double measuredX = x / (x + y + z), measuredY = y / (x + y + z);
+                            bool adapted = _adapt2015;
+                            if (adapted)
+                            {
+                                ObserverAdaptation.From2015To1931(ref x, ref y, ref z);
+                                x = Math.Max(1e-6, x); y = Math.Max(1e-6, y); z = Math.Max(1e-6, z);
+                                Log($"2015 observer reading xy=({measuredX:F4}, {measuredY:F4}), adapted to AutoCal's 1931 D65 target");
+                            }
 
                             // Wait for spotread to print the next ready prompt (or calibration prompt) before clearing _needsResync
                             bool sawPrompt = WaitForPromptTail(3000);
@@ -371,7 +439,10 @@ namespace ArgyllSensorBridge
                                 X = x,
                                 Y = y,
                                 Z = z,
-                                RawLine = m.Value
+                                RawLine = m.Value,
+                                AdaptedFrom2015 = adapted,
+                                MeasuredChromaticityX = measuredX,
+                                MeasuredChromaticityY = measuredY
                             };
                             Log($"Reading XYZ=({x:F4}, {y:F4}, {z:F4}) xy=({reading.ChromaticityX:F4}, {reading.ChromaticityY:F4})");
                             return true;

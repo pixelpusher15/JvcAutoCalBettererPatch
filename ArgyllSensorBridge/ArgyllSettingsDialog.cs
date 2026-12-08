@@ -53,6 +53,9 @@ namespace ArgyllSensorBridge
         private Button _btnBrowseCorrection;
         private ComboBox _cmbDisplayType;
         private ComboBox _cmbObserver;
+        private Label _lblObserverNote;
+        private string _replacedObserverNote;
+        private bool _loadingConfig;
         private NumericUpDown _numYScale;
         private CheckBox _chkHighRes;
         private CheckBox _chkDisableAutoCal;
@@ -191,6 +194,7 @@ namespace ArgyllSensorBridge
                 if (!_suppressCorrectionEvents && _cmbCorrection.Enabled)
                     _userCorrection = GetComboValue(_cmbCorrection, "");
                 UpdateDisplayTypeEnabled();
+                UpdateObserverNote();
             };
             _btnBrowseCorrection = NewSideButton("Load CCSS...");
             new ToolTip().SetToolTip(_btnBrowseCorrection, "Load a different .ccss (or .ccmx) correction file from your PC.");
@@ -235,14 +239,30 @@ namespace ArgyllSensorBridge
             _cmbObserver = NewCombo();
             _cmbObserver.Items.AddRange(new object[]
             {
-                new ComboItem("CIE 1931 2° (standard)", "1931_2"),
-                new ComboItem("CIE 1964 10°", "1964_10"),
-                new ComboItem("CIE 2015 2°", "2015_2"),
-                new ComboItem("CIE 2015 10°", "2015_10"),
-                new ComboItem("Stiles & Burch 1955 2°", "1955_2"),
-                new ComboItem("Judd & Vos 1978 2°", "1978_2")
+                new ComboItem("CIE 1931 2° (standard)", ArgyllConfig.Observer1931),
+                new ComboItem("CIE 2015 2°", ArgyllConfig.Observer2015)
             });
+            new ToolTip().SetToolTip(_cmbObserver,
+                "CIE 1931 2° matches the standards and other people's meters.\n" +
+                "CIE 2015 2° predicts better how a laser projector's white looks. Readings are adapted so\n" +
+                "AutoCal's D65 target lands on D65 as the 2015 observer sees it. Needs a spectrometer or a .ccss correction.");
+            _cmbObserver.SelectedIndexChanged += (s, e) =>
+            {
+                if (!_loadingConfig) _replacedObserverNote = null;
+                UpdateObserverNote();
+            };
             AddRow(advGrid, "Observer", _cmbObserver);
+            _lblObserverNote = new Label
+            {
+                AutoSize = true,
+                Visible = false,
+                MaximumSize = new Size(LabelWidth + FieldWidth, 0),
+                ForeColor = Color.DarkOrange,
+                Font = new Font("Segoe UI", 8f),
+                Margin = new Padding(3, 0, 3, 4)
+            };
+            advGrid.Controls.Add(_lblObserverNote);
+            advGrid.SetColumnSpan(_lblObserverNote, 3);
 
             _numYScale = new NumericUpDown
             {
@@ -266,6 +286,7 @@ namespace ArgyllSensorBridge
             AddRow(advGrid, "Options", flags);
 
             _txtExtraArgs = new TextBox { Dock = DockStyle.Fill, MinimumSize = new Size(FieldWidth, 0), Margin = new Padding(3, 3, 3, 3) };
+            _txtExtraArgs.TextChanged += (s, e) => UpdateObserverNote();
             AddRow(advGrid, "Extra spotread args", _txtExtraArgs);
             root.Controls.Add(adv);
 
@@ -377,6 +398,17 @@ namespace ArgyllSensorBridge
 
         private void LoadFromConfig(ArgyllConfig cfg)
         {
+            _loadingConfig = true;
+            try { LoadFromConfigCore(cfg); }
+            finally { _loadingConfig = false; }
+            UpdateObserverNote();
+        }
+
+        private void LoadFromConfigCore(ArgyllConfig cfg)
+        {
+            _replacedObserverNote = string.IsNullOrEmpty(cfg.ReplacedObserver)
+                ? null
+                : "The saved observer \"" + cfg.ReplacedObserver + "\" is no longer offered, so CIE 1931 2° is selected.";
             // Until the first scan finishes, assume the saved meter is still on its saved port
             _portNames.Clear();
             _portNames[cfg.PortIndex.ToString(CultureInfo.InvariantCulture)] = cfg.MeterName ?? "";
@@ -390,7 +422,7 @@ namespace ArgyllSensorBridge
 
             SelectComboValue(_cmbMode, cfg.MeasureMode ?? "p");
             SelectComboValue(_cmbDisplayType, cfg.DisplayType ?? "");
-            SelectComboValue(_cmbObserver, cfg.Observer ?? "1931_2");
+            SelectComboValue(_cmbObserver, ArgyllConfig.NormalizeObserver(cfg.Observer));
 
             ApplyMeterKind();
 
@@ -443,6 +475,31 @@ namespace ArgyllSensorBridge
             _btnBrowseCorrection.Text = kind == MeterKind.Klein ? "Load CCMX..." : "Load CCSS...";
             _lblCorrNote.Text = spectro ? SpectrometerNote : kind == MeterKind.Klein ? KleinNote : ColorimeterNote;
             UpdateDisplayTypeEnabled();
+            UpdateObserverNote();
+        }
+
+        /// <summary>
+        /// Says under the Observer list when the setting won't take effect as picked: the 2015 observer without a
+        /// spectrometer or .ccss, a -Q typed into the extra arguments, or a saved observer that was replaced.
+        /// </summary>
+        private void UpdateObserverNote()
+        {
+            if (_lblObserverNote == null || _cmbObserver == null || _loadingConfig) return;
+            var notes = new System.Collections.Generic.List<string>();
+            if (_replacedObserverNote != null)
+                notes.Add(_replacedObserverNote);
+            if (GetComboValue(_cmbObserver, ArgyllConfig.Observer1931) == ArgyllConfig.Observer2015)
+            {
+                var kind = CurrentMeterKind();
+                var corr = GetComboValue(_cmbCorrection, "");
+                if (!ArgyllConfig.ObserverCanChange(kind, MeterKinds.UsesCorrection(kind, corr) ? corr : null))
+                    notes.Add(SpotreadSession.ObserverNotUsedNote);
+            }
+            ArgyllConfig.StripObserverArg(_txtExtraArgs?.Text, out bool hasQ);
+            if (hasQ)
+                notes.Add(SpotreadSession.ExtraObserverNote);
+            _lblObserverNote.Text = string.Join("\n", notes);
+            _lblObserverNote.Visible = notes.Count > 0;
         }
 
         private void UpdateDisplayTypeEnabled()
@@ -464,7 +521,7 @@ namespace ArgyllSensorBridge
                 DisplayType = GetComboValue(_cmbDisplayType, ""),
                 CorrectionFile = _userCorrection ?? "",
                 MeterName = CurrentMeterName(),
-                Observer = GetComboValue(_cmbObserver, "1931_2"),
+                Observer = GetComboValue(_cmbObserver, ArgyllConfig.Observer1931),
                 HighRes = _chkHighRes.Checked,
                 DisableAutoCal = _chkDisableAutoCal.Checked,
                 NonAdaptive = _chkNonAdaptive.Checked,
@@ -649,12 +706,17 @@ namespace ArgyllSensorBridge
 
                 // Save AutoCal a failed start each time: set what spotread refused to what it accepted.
                 ApplyLearnedFallbacks(learned);
-                var noteText = notes.Length > 0 ? "\n" + string.Join("\n", notes) + " Settings updated to match." : "";
+                var noteText = notes.Length > 0
+                    ? "\n" + string.Join("\n", notes) + (learned != null && learned.ChangesSettings ? " Settings updated to match." : "")
+                    : "";
 
                 if (reading != null)
                 {
                     var what = showedWhite ? "100% white" : "Test OK";
-                    SetStatus($"{what}: {reading.Y:F2} cd/m², xy {reading.ChromaticityX:F4}, {reading.ChromaticityY:F4}  (XYZ {reading.X:F3}, {reading.Y:F3}, {reading.Z:F3}){noteText}", Color.DarkGreen);
+                    var observerText = reading.AdaptedFrom2015
+                        ? $"\nCIE 2015 observer: measured xy {reading.MeasuredChromaticityX:F4}, {reading.MeasuredChromaticityY:F4}; shown as AutoCal will see it."
+                        : "";
+                    SetStatus($"{what}: {reading.Y:F2} cd/m², xy {reading.ChromaticityX:F4}, {reading.ChromaticityY:F4}  (XYZ {reading.X:F3}, {reading.Y:F3}, {reading.Z:F3}){observerText}{noteText}", Color.DarkGreen);
                 }
                 else
                 {
@@ -685,6 +747,8 @@ namespace ArgyllSensorBridge
             }
             if (learned.DropDisplayType)
                 SelectComboValue(_cmbDisplayType, "");
+            if (learned.DropObserver)
+                SelectComboValue(_cmbObserver, ArgyllConfig.Observer1931);
         }
 
         private void BtnOk_Click(object sender, EventArgs e)
