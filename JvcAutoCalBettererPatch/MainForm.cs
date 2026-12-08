@@ -12,7 +12,7 @@ namespace JvcAutoCalBettererPatch
 {
     public sealed class MainForm : Form
     {
-        private TextBox _txtAutoCalDir;
+        private ComboBox _cmbAutoCalDir;
         private Button _btnBrowseDir;
         private Label _lblDirStatus;
 
@@ -30,6 +30,8 @@ namespace JvcAutoCalBettererPatch
 
         private TableLayoutPanel _root;
         private bool _busy;
+        private string _lastAcceptedDir = "";
+        private bool _revertingDir;
         private DateTime _lastLaunchUtc = DateTime.MinValue;
 
         public MainForm(string initialDir = null, bool windows = true, bool allModes = true, bool argyll = true)
@@ -122,7 +124,7 @@ namespace JvcAutoCalBettererPatch
             // Section 1: AutoCal Install Directory
             var grpDir = new GroupBox
             {
-                Text = "1. JVC AutoCal Folder (Projector Calibration Software 14 v2.0 or 13 v1.20)",
+                Text = "1. JVC AutoCal (pick an installed version, or Browse to its folder)",
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 Padding = new Padding(10, 6, 10, 8),
@@ -138,14 +140,22 @@ namespace JvcAutoCalBettererPatch
             dirLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             dirLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            _txtAutoCalDir = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 6, 2) };
-            _txtAutoCalDir.TextChanged += (s, e) => RefreshDirStatus();
+            // Editable: the list holds the installs found on this PC, and any folder can still be typed or browsed to.
+            _cmbAutoCalDir = new ComboBox
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 2, 6, 2),
+                DropDownStyle = ComboBoxStyle.DropDown,
+                DrawMode = DrawMode.OwnerDrawFixed
+            };
+            _cmbAutoCalDir.DrawItem += CmbAutoCalDir_DrawItem;
+            _cmbAutoCalDir.TextChanged += CmbAutoCalDir_TextChanged;
             _btnBrowseDir = new Button { Text = "Browse...", AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
             _btnBrowseDir.Click += BtnBrowseDir_Click;
 
             _lblDirStatus = new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 0), ForeColor = Color.DimGray };
 
-            dirLayout.Controls.Add(_txtAutoCalDir, 0, 0);
+            dirLayout.Controls.Add(_cmbAutoCalDir, 0, 0);
             dirLayout.Controls.Add(_btnBrowseDir, 1, 0);
             dirLayout.Controls.Add(_lblDirStatus, 0, 1);
             dirLayout.SetColumnSpan(_lblDirStatus, 2);
@@ -337,9 +347,27 @@ namespace JvcAutoCalBettererPatch
 
         private void PopulateDefaults(string initialDir)
         {
-            _txtAutoCalDir.Text = !string.IsNullOrEmpty(initialDir)
-                ? initialDir
-                : AutoCalPatcher.FindDefaultInstallDir();
+            var installs = AutoCalInstall.FindAll();
+            _cmbAutoCalDir.Items.AddRange(installs.Cast<object>().ToArray());
+            _cmbAutoCalDir.ItemHeight = Math.Max(_cmbAutoCalDir.ItemHeight, Font.Height + 4);
+            using (var g = _cmbAutoCalDir.CreateGraphics())
+            {
+                int widest = installs.Select(i => TextRenderer.MeasureText(g, i.Label, _cmbAutoCalDir.Font).Width).DefaultIfEmpty(0).Max();
+                _cmbAutoCalDir.DropDownWidth = Math.Max(_cmbAutoCalDir.Width, widest + SystemInformation.VerticalScrollBarWidth + 12);
+            }
+
+            var firstSupported = installs.FirstOrDefault(i => i.IsSupported);
+            if (!string.IsNullOrEmpty(initialDir))
+                _cmbAutoCalDir.Text = initialDir;
+            else if (firstSupported != null)
+                _cmbAutoCalDir.SelectedItem = firstSupported;
+            else
+                _cmbAutoCalDir.Text = AutoCalPatcher.FindDefaultInstallDir();
+
+            if (installs.Count > 0)
+                Log("Found " + string.Join(", ", installs.Select(i => i.Name + (i.IsSupported ? "" : " (not supported)"))) + ".");
+            else
+                Log("No AutoCal found in the usual JVCKENWOOD folders. Click Browse to locate it.");
             RefreshDirStatus();
             RefreshArgyllStatus();
             Log("Ready. Click '" + _btnApplyPatch.Text + "' to set up 10% windows and ArgyllCMS.");
@@ -347,7 +375,7 @@ namespace JvcAutoCalBettererPatch
 
         private void RefreshDirStatus()
         {
-            var dir = _txtAutoCalDir.Text.Trim();
+            var dir = _cmbAutoCalDir.Text.Trim();
             var target = AutoCalTarget.Detect(dir);
             if (target != null && AutoCalPatcher.IsValidAutoCalDir(dir))
             {
@@ -357,13 +385,20 @@ namespace JvcAutoCalBettererPatch
                     : "Valid " + target.Name + " detected (automatic .orig backups will be created before patching).";
                 _lblDirStatus.ForeColor = Color.DarkGreen;
                 _btnRestore.Enabled = hasBak;
+                _btnApplyPatch.Enabled = !_busy;
                 _btnLaunchAutoCal.Visible = hasBak; // patched (or patched before): ready to run
             }
             else
             {
-                _lblDirStatus.Text = "No supported AutoCal in this folder. Click Browse to locate Projector Calibration Software 14.exe (v2.0) or 13.exe (v1.20).";
+                var other = AutoCalInstall.Identify(dir);
+                _lblDirStatus.Text = other != null
+                    ? other.Name + " found here. This patch supports only " +
+                      string.Join(" and ", AutoCalTarget.All.Select(t => t.Name)) + "."
+                    : "No supported AutoCal in this folder. Pick one from the list, or click Browse to locate " +
+                      "Projector Calibration Software 14.exe (v2.0) or 13.exe (v1.20).";
                 _lblDirStatus.ForeColor = Color.Firebrick;
                 _btnRestore.Enabled = false;
+                _btnApplyPatch.Enabled = false; // nothing here this patch can be applied to
                 _btnLaunchAutoCal.Visible = false;
             }
             ApplyTargetText(target);
@@ -387,14 +422,15 @@ namespace JvcAutoCalBettererPatch
             _btnApplyPatch.Text = target == null ? "Apply Patch to AutoCal" : "Apply Patch to " + target.Name;
         }
 
-        private string GetTargetArgyllDir() => Path.Combine(_txtAutoCalDir.Text.Trim(), "ArgyllCMS");
+        private string GetTargetArgyllDir() => Path.Combine(_cmbAutoCalDir.Text.Trim(), "ArgyllCMS");
 
         private void RefreshArgyllStatus()
         {
-            var inAutoCal = Path.Combine(GetTargetArgyllDir(), "spotread.exe");
+            var dir = _cmbAutoCalDir.Text.Trim();
+            var inAutoCal = AutoCalTarget.IsUsableDir(dir) ? Path.Combine(GetTargetArgyllDir(), "spotread.exe") : null;
             var bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ArgyllCMS", "spotread.exe");
 
-            if (File.Exists(inAutoCal))
+            if (inAutoCal != null && File.Exists(inAutoCal))
             {
                 _lblArgyllStatus.Text = "ArgyllCMS status: Installed in AutoCal folder (spotread.exe ready)";
                 _lblArgyllStatus.ForeColor = Color.DarkGreen;
@@ -411,22 +447,81 @@ namespace JvcAutoCalBettererPatch
             }
         }
 
+        /// <summary>
+        /// An AutoCal this patch doesn't support stays in the list, greyed out, so it's clear it was found, but it
+        /// can't be picked: the previous choice comes back and the status line says why.
+        /// </summary>
+        private void CmbAutoCalDir_TextChanged(object sender, EventArgs e)
+        {
+            if (_revertingDir) return;
+            // Only a pick the user makes is refused. A starting folder (before the window exists) has nothing to
+            // go back to: it just shows why it can't be patched, with Apply disabled.
+            if (IsHandleCreated && _cmbAutoCalDir.SelectedItem is AutoCalInstall picked && !picked.IsSupported)
+            {
+                // Changing the text from inside its own change event confuses the combo box; do it right after.
+                BeginInvoke((Action)(() => RejectUnsupported(picked)));
+                return;
+            }
+            _lastAcceptedDir = _cmbAutoCalDir.Text;
+            RefreshDirStatus();
+        }
+
+        private void RejectUnsupported(AutoCalInstall picked)
+        {
+            _revertingDir = true;
+            try
+            {
+                _cmbAutoCalDir.SelectedIndex = -1;
+                _cmbAutoCalDir.Text = _lastAcceptedDir; // selects the matching list entry again, if any
+            }
+            finally
+            {
+                _revertingDir = false;
+            }
+            RefreshDirStatus();
+
+            var why = picked.Name + " can't be patched: this patch supports only " +
+                      string.Join(" and ", AutoCalTarget.All.Select(t => t.Name)) + ".";
+            var kept = AutoCalTarget.Detect(_lastAcceptedDir.Trim());
+            _lblDirStatus.Text = why + (kept != null ? " Still using " + kept.Name + "." : "");
+            _lblDirStatus.ForeColor = Color.Firebrick;
+            Log(why);
+        }
+
+        /// <summary>The list shows each install's version next to its folder; the edit field holds only the folder.</summary>
+        private void CmbAutoCalDir_DrawItem(object sender, DrawItemEventArgs e)
+        {
+            e.DrawBackground();
+            if (e.Index >= 0)
+            {
+                var item = _cmbAutoCalDir.Items[e.Index];
+                var install = item as AutoCalInstall;
+                bool selected = (e.State & DrawItemState.Selected) != 0;
+                var color = selected ? SystemColors.HighlightText
+                    : install != null && !install.IsSupported ? SystemColors.GrayText
+                    : e.ForeColor;
+                TextRenderer.DrawText(e.Graphics, install?.Label ?? item.ToString(), e.Font, e.Bounds, color,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+            e.DrawFocusRectangle();
+        }
+
         private void BtnBrowseDir_Click(object sender, EventArgs e)
         {
             using (var dlg = new FolderBrowserDialog())
             {
                 dlg.Description = "Select the JVC Projector Calibration Software 14 v2.0 or 13 v1.20 folder";
-                if (Directory.Exists(_txtAutoCalDir.Text))
-                    dlg.SelectedPath = _txtAutoCalDir.Text;
+                if (Directory.Exists(_cmbAutoCalDir.Text))
+                    dlg.SelectedPath = _cmbAutoCalDir.Text;
                 if (dlg.ShowDialog(this) == DialogResult.OK)
-                    _txtAutoCalDir.Text = dlg.SelectedPath;
+                    _cmbAutoCalDir.Text = dlg.SelectedPath;
             }
         }
 
         private async void BtnUpdateArgyll_Click(object sender, EventArgs e)
         {
             if (_busy) return;
-            var dir = _txtAutoCalDir.Text.Trim();
+            var dir = _cmbAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
                 MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 or 13 v1.20 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -462,7 +557,7 @@ namespace JvcAutoCalBettererPatch
         private async void BtnApplyPatch_Click(object sender, EventArgs e)
         {
             if (_busy) return;
-            var dir = _txtAutoCalDir.Text.Trim();
+            var dir = _cmbAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
                 MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 or 13 v1.20 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -543,7 +638,7 @@ namespace JvcAutoCalBettererPatch
         private void BtnRestore_Click(object sender, EventArgs e)
         {
             if (_busy) return;
-            var dir = _txtAutoCalDir.Text.Trim();
+            var dir = _cmbAutoCalDir.Text.Trim();
             if (!EnsureWritableOrElevate(dir)) return;
             if (!EnsureAutoCalClosed()) return;
 
@@ -685,7 +780,7 @@ namespace JvcAutoCalBettererPatch
         private void LaunchAutoCal()
         {
             if (_busy) return;
-            var dir = _txtAutoCalDir.Text.Trim();
+            var dir = _cmbAutoCalDir.Text.Trim();
             var target = AutoCalTarget.Detect(dir);
             var exe = Path.Combine(dir, (target ?? AutoCalTarget.V14).ExeName);
             if (!File.Exists(exe))
@@ -815,8 +910,8 @@ namespace JvcAutoCalBettererPatch
         private void SetBusy(bool busy)
         {
             _busy = busy;
-            _btnApplyPatch.Enabled = !busy;
-            _btnRestore.Enabled = !busy && AutoCalPatcher.HasBackups(_txtAutoCalDir.Text.Trim());
+            _btnApplyPatch.Enabled = !busy && AutoCalPatcher.IsValidAutoCalDir(_cmbAutoCalDir.Text.Trim());
+            _btnRestore.Enabled = !busy && AutoCalPatcher.HasBackups(_cmbAutoCalDir.Text.Trim());
             _btnUpdateArgyll.Enabled = !busy && _chkEnableArgyll.Checked;
             _btnLaunchAutoCal.Enabled = !busy;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;

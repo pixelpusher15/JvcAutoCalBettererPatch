@@ -10,10 +10,10 @@ One-time patcher for **JVC Projector Calibration Software 14 v2.0** and **13 v1.
 ## How to Use
 
 1. Run `JvcAutoCalBettererPatch.exe`.
-2. Confirm your AutoCal folder (auto-detected: 14 v2.0 first, then 13 v1.20) and checkboxes, then click **Apply Patch** (automatic `.orig` backups are created before modifying anything).
+2. Pick your AutoCal from the list (the patcher finds the AutoCal versions installed under Program Files and marks the ones it can't patch; 14 v2.0 is picked first, then 13 v1.20, or click **Browse** for another folder) and confirm the checkboxes, then click **Apply Patch** (automatic `.orig` backups are created before modifying anything).
 3. Launch JVC AutoCal normally:
    - On the **Select Sensor** screen, click the new **`ArgyllCMS`** button.
-   - In the **ArgyllCMS Meter Settings** dialog that pops up, pick your detected meter, reading mode, and the correction for your projector (or **Load CCSS...** to load a different `.ccss`/`.ccmx`; **Open CCSS folder** opens `%LocalAppData%\JvcAutoCalBettererPatch\Corrections`, where the corrections are stored, and any file you copy there shows up in the list) — then click **Connect Meter** (your choices are automatically saved in `%LocalAppData%\JvcAutoCalBettererPatchrgyll_config.json` for next time).
+   - In the **ArgyllCMS Meter Settings** dialog that pops up, pick your detected meter, reading mode, and the correction for your projector (or **Load CCSS...** to load a different `.ccss`/`.ccmx`; **Open CCSS folder** opens `%LocalAppData%\JvcAutoCalBettererPatch\Corrections`, where the corrections are stored, and any file you copy there shows up in the list) — then click **Connect Meter** (your choices are automatically saved in `%LocalAppData%\JvcAutoCalBettererPatch\argyll_config.json` for next time).
    - On the **Sensor Placement** screen, choose your preferred window size (defaults to **10%**).
 4. Click **Restore Original AutoCal** in the patcher at any time to restore the original JVC binaries byte-for-byte.
 

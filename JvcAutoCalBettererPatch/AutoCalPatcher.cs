@@ -23,6 +23,7 @@ namespace JvcAutoCalBettererPatch
             Name = "AutoCal 14 v2.0",
             ExeName = "Projector Calibration Software 14.exe",
             DefaultInstallDir = @"C:\Program Files (x86)\JVCKENWOOD\Projector Calibration Software 14 v2.0",
+            ExeFileVersion = "2.0.0.0",
             WindowModels = "NZ500 / NZ700",
             PristineExeSha256 = "5960209bbe2c4aebe8e5beb1ad3950052395babf7d9b42a13b7b91029b274f74",
             PristineSensorSha256 = "32979f446f964ebbee1acba37840dd6902bb4d921daa762ef2ca4a71ba145ab8",
@@ -37,6 +38,7 @@ namespace JvcAutoCalBettererPatch
             Name = "AutoCal 13 v1.20",
             ExeName = "Projector Calibration Software 13.exe",
             DefaultInstallDir = @"C:\Program Files (x86)\JVCKENWOOD\Projector Calibration Software 13 v1.20",
+            ExeFileVersion = "1.2.0.0",
             WindowModels = "NZ7 / NZ8 / NZ9",
             PristineExeSha256 = "fae425d1a1dfbc9096e520be5577cec96b8987e602647bd5b72096fa22fee4ee",
             PristineSensorSha256 = "641ba6a2886446e4f1b01e2ef61b8b1970de25c45c26d077cc0a464426fe1d7c",
@@ -51,6 +53,11 @@ namespace JvcAutoCalBettererPatch
         public string Name { get; private set; }
         public string ExeName { get; private set; }
         public string DefaultInstallDir { get; private set; }
+        /// <summary>
+        /// The exe's file version. Other AutoCal 14 releases (v1.11, v1.2) use the same exe name, so the name alone
+        /// doesn't identify the build. Patching keeps the version resource, so a patched exe still matches.
+        /// </summary>
+        public string ExeFileVersion { get; private set; }
         /// <summary>The projectors that get the measurement-window option from this patch.</summary>
         public string WindowModels { get; private set; }
         public string PristineExeSha256 { get; private set; }
@@ -67,8 +74,32 @@ namespace JvcAutoCalBettererPatch
         /// <summary>The supported AutoCal in this folder, or null.</summary>
         public static AutoCalTarget Detect(string dir)
         {
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
-            return All.FirstOrDefault(t => File.Exists(Path.Combine(dir, t.ExeName)));
+            if (!IsUsableDir(dir)) return null;
+            return All.FirstOrDefault(t => GetExeFileVersion(Path.Combine(dir, t.ExeName)) == t.ExeFileVersion);
+        }
+
+        /// <summary>The exe's file version (e.g. "1.11.0.0"), or null when it is missing or unreadable.</summary>
+        public static string GetExeFileVersion(string exePath)
+        {
+            try
+            {
+                return File.Exists(exePath) ? FileVersionInfo.GetVersionInfo(exePath).FileVersion?.Trim() : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// True for an existing folder given as a valid path. Typed text can hold characters such as quotes
+        /// (from Explorer's "Copy as path"), which Path.Combine rejects.
+        /// </summary>
+        public static bool IsUsableDir(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || dir.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return false;
+            try { return Directory.Exists(dir); }
+            catch { return false; }
         }
 
         public override string ToString() => Name;
