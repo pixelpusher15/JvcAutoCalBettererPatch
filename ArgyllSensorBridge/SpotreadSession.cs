@@ -19,9 +19,9 @@ namespace ArgyllSensorBridge
         public double ChromaticityY => (X + Y + Z) > 1e-9 ? Y / (X + Y + Z) : 0;
         public string RawLine { get; set; }
 
-        /// <summary>True when the meter read with the CIE 2015 observer and X/Y/Z were adapted to AutoCal's 1931 targets.</summary>
+        /// <summary>True when the meter read with the CIE 2015 observer and X/Y/Z were converted to AutoCal's 1931 numbers.</summary>
         public bool AdaptedFrom2015 { get; set; }
-        /// <summary>The chromaticity the meter measured, before any observer adaptation.</summary>
+        /// <summary>The chromaticity the meter measured, before any observer conversion.</summary>
         public double MeasuredChromaticityX { get; set; }
         public double MeasuredChromaticityY { get; set; }
     }
@@ -50,15 +50,31 @@ namespace ArgyllSensorBridge
         public bool DropCorrection { get; private set; }
         /// <summary>The meter doesn't know the selected display type: leave -y out.</summary>
         public bool DropDisplayType { get; private set; }
-        /// <summary>This ArgyllCMS (before 3.5) calls the CIE 2015 2° observer "2012_2".</summary>
-        public bool UseOldObserverName { get; private set; }
-        /// <summary>spotread or the meter refused the observer: read with CIE 1931 and don't adapt.</summary>
-        public bool DropObserver { get; private set; }
+        /// <summary>
+        /// The name this spotread accepts for the CIE 2015 2° observer ("2015_2", or "2012_2" before ArgyllCMS 3.4);
+        /// null until known.
+        /// </summary>
+        public string ObserverName { get; private set; }
+        /// <summary>This spotread knows no name for the CIE 2015 observer: read with CIE 1931 and don't convert.</summary>
+        public bool ObserverUnsupported { get; private set; }
+        /// <summary>
+        /// The meter can't change observer (a colorimeter without .ccss support, e.g. SpyderX): read with CIE 1931
+        /// and don't convert.
+        /// </summary>
+        public bool ObserverRefused { get; private set; }
+
+        /// <summary>True when the 2015 observer can't be used, for either reason.</summary>
+        public bool ObserverUnavailable => ObserverUnsupported || ObserverRefused;
 
         /// <summary>True when a learned fallback changed a setting the dialog shows.</summary>
-        public bool ChangesSettings => UseDisplayMode || DropCorrection || DropDisplayType || DropObserver;
+        public bool ChangesSettings => UseDisplayMode || DropCorrection || DropDisplayType || ObserverUnavailable;
 
-        private static readonly Regex VersionRegex = new Regex(@"Version\s+(\d+)\.(\d+)", RegexOptions.Compiled);
+        /// <summary>Records what <see cref="SpotreadObserverNames"/> found; null means no name is accepted.</summary>
+        internal void SetObserverName(string name)
+        {
+            ObserverName = name;
+            ObserverUnsupported = name == null;
+        }
 
         /// <summary>
         /// Looks for a refused option in spotread's output. Returns true, with a note for the user, when
@@ -70,28 +86,25 @@ namespace ArgyllSensorBridge
             if (string.IsNullOrEmpty(output)) return false;
             args = args ?? "";
 
-            // ArgyllCMS before 3.5 doesn't know "2015_2": it takes it for a .cmf file name and prints its usage
-            // text (with its version) without saying why. The same observer is "2012_2" there.
-            bool usage = output.IndexOf("usage: spotread", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (!UseOldObserverName && !DropObserver && args.Contains("-Q " + ArgyllConfig.Observer2015) && usage)
+            // spotread checks the observer before it loads the correction: a colorimeter that can't take a .ccss
+            // (SpyderX, i1Display 2, DTP94...) stops here, before the correction refusal below could be seen.
+            if (!ObserverRefused && args.Contains("-Q ") &&
+                (output.IndexOf("Non standard observer needs spectral information", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 output.IndexOf("Need spectral information for custom illuminant or observer", StringComparison.OrdinalIgnoreCase) >= 0))
             {
-                var v = VersionRegex.Match(output);
-                if (v.Success && (int.Parse(v.Groups[1].Value) < 3 ||
-                                  (int.Parse(v.Groups[1].Value) == 3 && int.Parse(v.Groups[2].Value) < 5)))
-                {
-                    UseOldObserverName = true;
-                    note = "This ArgyllCMS version names the CIE 2015 observer \"2012_2\", so that name is used.";
-                    return true;
-                }
+                ObserverRefused = true;
+                note = "This meter can't change observer, so readings use CIE 1931.";
+                return true;
             }
 
-            // The usage text itself mentions "Observer", so only an error outside it counts. After the old name was
-            // tried, a second usage text means this spotread knows neither name.
-            if (!DropObserver && args.Contains("-Q ") &&
-                (usage ? UseOldObserverName : output.IndexOf("observer", StringComparison.OrdinalIgnoreCase) >= 0))
+            // Only when the observer name couldn't be checked beforehand: a usage text without "Usage requested"
+            // means an option failed to parse, most likely the observer name, so try the other name once.
+            if (ObserverName == null && !ObserverUnavailable && args.Contains("-Q " + ArgyllConfig.Observer2015) &&
+                output.IndexOf("usage: spotread", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                output.IndexOf("Usage requested", StringComparison.OrdinalIgnoreCase) < 0)
             {
-                DropObserver = true;
-                note = "This meter or ArgyllCMS version can't use the CIE 2015 observer, so readings use CIE 1931.";
+                ObserverName = ArgyllConfig.Observer2015OldName;
+                note = "This ArgyllCMS version may name the CIE 2015 observer \"2012_2\", so that name is tried.";
                 return true;
             }
 
@@ -167,6 +180,7 @@ namespace ArgyllSensorBridge
         private string _lastStartOutput;
         private bool _disposed;
         private volatile bool _adapt2015;
+        private volatile Process _probeProcess;
 
         public string LastError { get; private set; }
         public string InstrumentSummary { get; private set; }
@@ -197,9 +211,9 @@ namespace ArgyllSensorBridge
         {
             _cancelled = true;
             _needsResync = true;
-            var p = _process;
-            if (p != null)
+            foreach (var p in new[] { _process, _probeProcess })
             {
+                if (p == null) continue;
                 try
                 {
                     if (!p.HasExited)
@@ -226,14 +240,39 @@ namespace ArgyllSensorBridge
         /// </summary>
         private bool StartLocked()
         {
+            // Find the name this spotread uses for the 2015 observer once, before the first start that would pass it.
+            // ForceStop kills the check's spotread too, so stopping a Test Reading doesn't wait for it.
+            if (_fallbacks.ObserverName == null && !_fallbacks.ObserverUnavailable &&
+                _config.ObserverInEffect(_baseDir, _fallbacks) &&
+                SpotreadObserverNames.TryFind(_config.ResolveSpotreadPath(_baseDir), out var observerName, Log,
+                    p =>
+                    {
+                        _probeProcess = p;
+                        if (p != null && (_cancelled || _disposed))
+                            try { p.Kill(); } catch { }
+                    }))
+            {
+                _fallbacks.SetObserverName(observerName);
+                if (observerName == null)
+                    AddNote(ObserverUnsupportedNote);
+                else
+                    Log("spotread takes the CIE 2015 observer as -Q " + observerName);
+            }
+            if (_cancelled || _disposed)
+            {
+                LastError = "Cancelled.";
+                return false;
+            }
+
+            // At most one retry per kind of refusal: telephoto, observer (twice: name, then meter), correction, display type.
             for (int attempt = 0; attempt < 6; attempt++)
             {
                 var args = _config.BuildSpotreadArgs(_baseDir, _fallbacks);
                 if (StartOnce(args))
                 {
                     _adapt2015 = _config.ObserverInEffect(_baseDir, _fallbacks);
-                    if (_config.Uses2015Observer && !_adapt2015 && !_fallbacks.DropObserver)
-                        AddNote(ObserverNotUsedNote);
+                    if (_config.Uses2015Observer && !_adapt2015 && !_fallbacks.ObserverUnavailable)
+                        AddNote(MeterKinds.Classify(_config.MeterName) == MeterKind.Klein ? ObserverKleinNote : ObserverNotUsedNote);
                     ArgyllConfig.StripObserverArg(_config.ExtraArgs, out bool hadObserverArg);
                     if (hadObserverArg)
                         AddNote(ExtraObserverNote);
@@ -250,7 +289,11 @@ namespace ArgyllSensorBridge
         }
 
         public const string ObserverNotUsedNote =
-            "The CIE 2015 observer needs a spectrometer or a .ccss correction, so readings use CIE 1931.";
+            "The CIE 2015 observer is only used with a recognised spectrometer, or a .ccss correction the meter accepts, so readings use CIE 1931.";
+        public const string ObserverKleinNote =
+            "Klein meters can't change observer (they take .ccmx matrices), so readings use CIE 1931.";
+        public const string ObserverUnsupportedNote =
+            "This ArgyllCMS version can't use the CIE 2015 observer, so readings use CIE 1931.";
         public const string ExtraObserverNote =
             "-Q in Extra spotread args is ignored: pick the observer in the Observer list.";
 
@@ -423,7 +466,7 @@ namespace ArgyllSensorBridge
                             {
                                 ObserverAdaptation.From2015To1931(ref x, ref y, ref z);
                                 x = Math.Max(1e-6, x); y = Math.Max(1e-6, y); z = Math.Max(1e-6, z);
-                                Log($"2015 observer reading xy=({measuredX:F4}, {measuredY:F4}), adapted to AutoCal's 1931 D65 target");
+                                Log($"2015 observer reading xy=({measuredX:F4}, {measuredY:F4}), converted to AutoCal's 1931 numbers (CRT reference)");
                             }
 
                             // Wait for spotread to print the next ready prompt (or calibration prompt) before clearing _needsResync

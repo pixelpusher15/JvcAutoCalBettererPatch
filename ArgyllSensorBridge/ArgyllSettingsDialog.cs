@@ -240,12 +240,14 @@ namespace ArgyllSensorBridge
             _cmbObserver.Items.AddRange(new object[]
             {
                 new ComboItem("CIE 1931 2° (standard)", ArgyllConfig.Observer1931),
-                new ComboItem("CIE 2015 2°", ArgyllConfig.Observer2015)
+                new ComboItem("CIE 2015 2° (match a CRT reference)", ArgyllConfig.Observer2015)
             });
             new ToolTip().SetToolTip(_cmbObserver,
-                "CIE 1931 2° matches the standards and other people's meters.\n" +
-                "CIE 2015 2° predicts better how a laser projector's white looks. Readings are adapted so\n" +
-                "AutoCal's D65 target lands on D65 as the 2015 observer sees it. Needs a spectrometer or a .ccss correction.");
+                "CIE 1931 2°: the standard. Matches other people's meters and calibrations.\n" +
+                "CIE 2015 2° (match a CRT reference): measures with the newer CIE 2015 observer and converts each reading so the\n" +
+                "projector ends up looking, to that observer, like a CRT calibrated to BT.709/D65. Narrow-band (laser) light\n" +
+                "fools the 1931 observer, mostly in white and blue. Not an industry standard; other meters will read it as off.\n" +
+                "Needs a recognised spectrometer, or a .ccss correction the meter accepts.");
             _cmbObserver.SelectedIndexChanged += (s, e) =>
             {
                 if (!_loadingConfig) _replacedObserverNote = null;
@@ -493,7 +495,7 @@ namespace ArgyllSensorBridge
                 var kind = CurrentMeterKind();
                 var corr = GetComboValue(_cmbCorrection, "");
                 if (!ArgyllConfig.ObserverCanChange(kind, MeterKinds.UsesCorrection(kind, corr) ? corr : null))
-                    notes.Add(SpotreadSession.ObserverNotUsedNote);
+                    notes.Add(kind == MeterKind.Klein ? SpotreadSession.ObserverKleinNote : SpotreadSession.ObserverNotUsedNote);
             }
             ArgyllConfig.StripObserverArg(_txtExtraArgs?.Text, out bool hasQ);
             if (hasQ)
@@ -747,7 +749,7 @@ namespace ArgyllSensorBridge
             }
             if (learned.DropDisplayType)
                 SelectComboValue(_cmbDisplayType, "");
-            if (learned.DropObserver)
+            if (learned.ObserverUnavailable)
                 SelectComboValue(_cmbObserver, ArgyllConfig.Observer1931);
         }
 

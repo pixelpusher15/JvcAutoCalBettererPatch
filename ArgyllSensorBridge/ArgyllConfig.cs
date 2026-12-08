@@ -29,7 +29,7 @@ namespace ArgyllSensorBridge
 
         public const string Observer1931 = "1931_2";
         public const string Observer2015 = "2015_2";
-        /// <summary>ArgyllCMS before 3.5 names the same CIE 2015 2° observer "2012_2" and refuses "2015_2".</summary>
+        /// <summary>ArgyllCMS before 3.4 names the same CIE 2015 2° observer "2012_2" and refuses "2015_2".</summary>
         public const string Observer2015OldName = "2012_2";
 
         /// <summary>
@@ -41,7 +41,7 @@ namespace ArgyllSensorBridge
 
         /// <summary>
         /// Only the 1931 and 2015 2° observers are offered: AutoCal's targets are 1931 values, and the bridge
-        /// adapts 2015 readings to them (<see cref="ObserverAdaptation"/>). Anything else saved by an older
+        /// converts 2015 readings to them (<see cref="ObserverAdaptation"/>). Anything else saved by an older
         /// version falls back to 1931.
         /// </summary>
         public static string NormalizeObserver(string observer)
@@ -51,6 +51,7 @@ namespace ArgyllSensorBridge
                 : Observer1931;
         }
 
+        [ScriptIgnore]
         public bool Uses2015Observer => NormalizeObserver(Observer) == Observer2015;
 
         /// <summary>-H High-resolution 3.3nm spectral mode (i1Pro/ColorMunki)</summary>
@@ -204,7 +205,7 @@ namespace ArgyllSensorBridge
             }
 
             if (ObserverInEffect(baseDir, fallbacks))
-                args.Add("-Q " + (fallbacks != null && fallbacks.UseOldObserverName ? Observer2015OldName : Observer2015));
+                args.Add("-Q " + (fallbacks?.ObserverName ?? Observer2015));
 
             if (HighRes)
                 args.Add("-H");
@@ -243,32 +244,47 @@ namespace ArgyllSensorBridge
         }
 
         /// <summary>
-        /// True when spotread is given the 2015 observer, so its readings must be adapted to AutoCal's 1931 targets.
-        /// BuildSpotreadArgs and the reading adaptation both use this, so they can't disagree.
+        /// True when spotread is given the 2015 observer, so its readings must be converted to AutoCal's 1931 numbers.
+        /// BuildSpotreadArgs and the reading conversion both use this, so they can't disagree.
         /// </summary>
         public bool ObserverInEffect(string baseDir, SpotreadFallbacks fallbacks)
         {
-            if (!Uses2015Observer || (fallbacks != null && fallbacks.DropObserver))
+            if (!Uses2015Observer || (fallbacks != null && fallbacks.ObserverUnavailable))
                 return false;
             var kind = MeterKinds.Classify(MeterName);
             return ObserverCanChange(kind, EffectiveCorrection(baseDir, fallbacks, kind));
         }
 
-        // -Q with its value ("-Q 2015_2", "-Q2015_2", "-Q \"my.cmf\""); a following option is not taken as the value.
-        private static readonly Regex ObserverArgRegex =
-            new Regex(@"(?<!\S)-Q(?:\s*(?:""[^""]*""|(?!-)\S+))?", RegexOptions.Compiled);
+        // One command-line token: runs of non-space characters, with "quoted parts" kept whole.
+        private static readonly Regex TokenRegex = new Regex(@"(?:""[^""]*""?|[^\s""])+", RegexOptions.Compiled);
 
         /// <summary>
-        /// Removes any -Q from the extra arguments: the observer comes only from the Observer setting, which also
-        /// decides whether readings are adapted. <paramref name="removed"/> says whether there was one.
+        /// Removes any -Q option ("-Q 2015_2", "-Q2015_2", "-Q \"my.cmf\"") from the extra arguments: the observer
+        /// comes only from the Observer setting, which also decides whether readings are converted. Quoted values are
+        /// left alone, and an option after a bare -Q is not taken as its value. <paramref name="removed"/> says whether
+        /// there was one.
         /// </summary>
         public static string StripObserverArg(string extraArgs, out bool removed)
         {
             removed = false;
             if (string.IsNullOrWhiteSpace(extraArgs)) return extraArgs ?? "";
-            var stripped = ObserverArgRegex.Replace(extraArgs, "");
-            removed = stripped != extraArgs;
-            return removed ? Regex.Replace(stripped, @"\s{2,}", " ").Trim() : extraArgs;
+            var tokens = new List<string>();
+            foreach (Match m in TokenRegex.Matches(extraArgs))
+                tokens.Add(m.Value);
+            var kept = new List<string>();
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                var t = tokens[i];
+                if (!t.StartsWith("-Q", StringComparison.Ordinal))
+                {
+                    kept.Add(t);
+                    continue;
+                }
+                removed = true;
+                if (t == "-Q" && i + 1 < tokens.Count && !tokens[i + 1].StartsWith("-", StringComparison.Ordinal))
+                    i++; // its value
+            }
+            return removed ? string.Join(" ", kept) : extraArgs;
         }
 
         internal static string PrettyPrintJson(string json)
