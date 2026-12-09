@@ -24,13 +24,33 @@ namespace ArgyllSensorBridge
         /// <summary>Optional path to .ccss or .ccmx meter correction file (-X)</summary>
         public string CorrectionFile { get; set; } = "";
 
-        /// <summary>CIE Observer: <see cref="Observer1931"/> or <see cref="Observer2015"/> (-Q 2015_2).</summary>
+        /// <summary>
+        /// CIE Observer: <see cref="Observer1931"/>, <see cref="Observer2015"/> (-Q 2015_2) or
+        /// <see cref="Observer2015_10"/> (-Q 2015_10).
+        /// </summary>
         public string Observer { get; set; } = Observer1931;
 
         public const string Observer1931 = "1931_2";
+        /// <summary>CIE 2015 2°.</summary>
         public const string Observer2015 = "2015_2";
-        /// <summary>ArgyllCMS before 3.4 names the same CIE 2015 2° observer "2012_2" and refuses "2015_2".</summary>
+        /// <summary>CIE 2015 10°.</summary>
+        public const string Observer2015_10 = "2015_10";
+        /// <summary>ArgyllCMS before 3.4 names the CIE 2015 observers "2012_2" and "2012_10" and refuses "2015_2"/"2015_10".</summary>
         public const string Observer2015OldName = "2012_2";
+        public const string Observer2015_10OldName = "2012_10";
+
+        /// <summary>
+        /// The name spotread takes for <paramref name="observer"/>: ArgyllCMS before 3.4 (<paramref name="oldNames"/>)
+        /// calls the CIE 2015 observers 2012_2 and 2012_10.
+        /// </summary>
+        public static string SpotreadObserverName(string observer, bool oldNames)
+        {
+            observer = NormalizeObserver(observer);
+            if (!oldNames) return observer;
+            if (observer == Observer2015) return Observer2015OldName;
+            if (observer == Observer2015_10) return Observer2015_10OldName;
+            return observer;
+        }
 
         /// <summary>
         /// The observer the settings file had, when it is no longer offered and 1931 was put in its place
@@ -40,19 +60,27 @@ namespace ArgyllSensorBridge
         public string ReplacedObserver { get; private set; }
 
         /// <summary>
-        /// Only the 1931 and 2015 2° observers are offered: AutoCal's targets are 1931 values, and the bridge
+        /// Only the 1931 and the two 2015 observers are offered: AutoCal's targets are 1931 values, and the bridge
         /// converts 2015 readings to them (<see cref="ObserverAdaptation"/>). Anything else saved by an older
         /// version falls back to 1931.
         /// </summary>
         public static string NormalizeObserver(string observer)
         {
-            return string.Equals((observer ?? "").Trim(), Observer2015, StringComparison.OrdinalIgnoreCase)
-                ? Observer2015
-                : Observer1931;
+            var o = (observer ?? "").Trim();
+            if (string.Equals(o, Observer2015, StringComparison.OrdinalIgnoreCase)) return Observer2015;
+            if (string.Equals(o, Observer2015_10, StringComparison.OrdinalIgnoreCase)) return Observer2015_10;
+            return Observer1931;
+        }
+
+        /// <summary>True for the observers whose readings are converted to AutoCal's 1931 numbers.</summary>
+        public static bool Is2015Observer(string observer)
+        {
+            var o = NormalizeObserver(observer);
+            return o == Observer2015 || o == Observer2015_10;
         }
 
         [ScriptIgnore]
-        public bool Uses2015Observer => NormalizeObserver(Observer) == Observer2015;
+        public bool Uses2015Observer => Is2015Observer(Observer);
 
         /// <summary>-H High-resolution 3.3nm spectral mode (i1Pro/ColorMunki)</summary>
         public bool HighRes { get; set; } = false;
@@ -205,7 +233,7 @@ namespace ArgyllSensorBridge
             }
 
             if (ObserverInEffect(baseDir, fallbacks))
-                args.Add("-Q " + (fallbacks?.ObserverName ?? Observer2015));
+                args.Add("-Q " + SpotreadObserverName(Observer, fallbacks != null && fallbacks.OldObserverNames));
 
             if (HighRes)
                 args.Add("-H");

@@ -7,26 +7,29 @@ using System.Text;
 namespace ArgyllSensorBridge
 {
     /// <summary>
-    /// Finds the name a spotread.exe takes for the CIE 2015 2° observer. ArgyllCMS 3.4 and later call it "2015_2"; earlier
-    /// versions call it "2012_2" and treat "2015_2" as a .cmf file name, refusing to start.
+    /// Finds which names a spotread.exe takes for the CIE 2015 observers. ArgyllCMS 3.4 and later call them "2015_2" and
+    /// "2015_10"; earlier versions call them "2012_2" and "2012_10" and treat the new names as .cmf file names, refusing
+    /// to start. The two were renamed together, so the 2° name tells which set a spotread uses.
     /// </summary>
     internal static class SpotreadObserverNames
     {
         private static readonly object Sync = new object();
-        private static readonly Dictionary<string, string> Cache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, bool?> Cache = new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
 
         // spotread's usage text lists the observer names that version's parser accepts.
         private static readonly string[] UsageNames = { ArgyllConfig.Observer2015, ArgyllConfig.Observer2015OldName };
 
         /// <summary>
-        /// Returns true when it could tell: <paramref name="name"/> is the accepted name, or null when this spotread
-        /// accepts neither. Returns false when it couldn't tell (spotread missing or not runnable).
+        /// Returns true when it could tell: <paramref name="oldNames"/> is false for the current names, true for the
+        /// pre-3.4 ones, or null when this spotread accepts neither. Returns false when it couldn't tell (spotread
+        /// missing or not runnable).
         /// </summary>
         /// <param name="running">Told about each spotread started to ask (and null once it is gone), so the caller can
         /// kill it if the user stops.</param>
-        public static bool TryFind(string spotreadExe, out string name, Action<string> log = null, Action<Process> running = null)
+        public static bool TryFind(string spotreadExe, out bool? oldNames, Action<string> log = null, Action<Process> running = null)
         {
-            name = null;
+            oldNames = null;
+            string name = null;
             if (string.IsNullOrWhiteSpace(spotreadExe) || !File.Exists(spotreadExe))
                 return false;
 
@@ -35,7 +38,7 @@ namespace ArgyllSensorBridge
             catch { return false; }
             lock (Sync)
             {
-                if (Cache.TryGetValue(key, out name))
+                if (Cache.TryGetValue(key, out oldNames))
                     return true;
             }
 
@@ -83,8 +86,10 @@ namespace ArgyllSensorBridge
 
             if (!known)
                 return false;
+            if (name != null)
+                oldNames = name == ArgyllConfig.Observer2015OldName;
             lock (Sync)
-                Cache[key] = name;
+                Cache[key] = oldNames;
             return true;
         }
 
