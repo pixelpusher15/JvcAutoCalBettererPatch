@@ -54,3 +54,7 @@ What the patch adds to AutoCal 13:
 **ArgyllCMS on AutoCal 13:** AutoCal 13 runs on .NET 3.5, and the ArgyllCMS bridge needs .NET 4. With ArgyllCMS enabled, the patcher rewrites `Projector Calibration Software 13.exe.config` so AutoCal 13 starts on .NET 4 (JVC's original config is put back by **Restore Original AutoCal** or by patching again with ArgyllCMS unticked; a config you edited by hand is never overwritten). With only the window patch, AutoCal 13 keeps running on .NET 3.5 as JVC shipped it.
 
 **Not yet tested on a projector.** The patch has been checked on a copy of AutoCal 13 v1.20 (decompiled output compared with AutoCal 14's, helper tested against a stand-in for AutoCal, both screens rendered, and patched AutoCal 13 started on .NET 3.5 and .NET 4), but no NZ7/NZ8/NZ9 has run it yet. If the window does not appear, pick **100%** on the Install the Sensor screen to calibrate full-screen as before, and please report it.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The bundled JVC DLA-NZ500 / NZ700 / NZ900 `.ccss` corrections in `ArgyllSensorBridge/Corrections` were made by DV-Consulting and are not covered by this license.
