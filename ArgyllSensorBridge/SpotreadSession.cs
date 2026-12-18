@@ -21,13 +21,9 @@ namespace ArgyllSensorBridge
 
         /// <summary>
         /// The CIE 2015 observer the meter read with (<see cref="ArgyllConfig.Observer2015"/> or
-        /// <see cref="ArgyllConfig.Observer2015_10"/>) when X/Y/Z were converted to AutoCal's 1931 numbers; null otherwise.
+        /// <see cref="ArgyllConfig.Observer2015_10"/>); null for CIE 1931. X/Y/Z are that observer's values, unconverted.
         /// </summary>
-        public string ConvertedFromObserver { get; set; }
-        public bool AdaptedFrom2015 => ConvertedFromObserver != null;
-        /// <summary>The chromaticity the meter measured, before any observer conversion.</summary>
-        public double MeasuredChromaticityX { get; set; }
-        public double MeasuredChromaticityY { get; set; }
+        public string Observer { get; set; }
     }
 
     public sealed class DetectedMeter
@@ -61,11 +57,10 @@ namespace ArgyllSensorBridge
         /// (see <see cref="ArgyllConfig.SpotreadObserverName"/>).
         /// </summary>
         public bool OldObserverNames { get; private set; }
-        /// <summary>This spotread knows no name for the CIE 2015 observer: read with CIE 1931 and don't convert.</summary>
+        /// <summary>This spotread knows no name for the CIE 2015 observer: read with CIE 1931.</summary>
         public bool ObserverUnsupported { get; private set; }
         /// <summary>
-        /// The meter can't change observer (a colorimeter without .ccss support, e.g. SpyderX): read with CIE 1931
-        /// and don't convert.
+        /// The meter can't change observer (a colorimeter without .ccss support, e.g. SpyderX): read with CIE 1931.
         /// </summary>
         public bool ObserverRefused { get; private set; }
 
@@ -193,11 +188,13 @@ namespace ArgyllSensorBridge
         private volatile bool _repositionPending;
         private string _lastStartOutput;
         private bool _disposed;
-        // The observer whose readings are converted (null: none). A string reference, so reads and writes are atomic.
-        private volatile string _convertFrom;
+        // The CIE 2015 observer spotread reads with (null: CIE 1931). A string reference, so reads and writes are atomic.
+        private volatile string _observer2015;
         private volatile Process _probeProcess;
 
         public string LastError { get; private set; }
+        /// <summary>The CIE 2015 observer this session reads with, once started; null for CIE 1931.</summary>
+        public string Observer2015 => _observer2015;
         public string InstrumentSummary { get; private set; }
 
         /// <summary>Options this session had to drop because the meter refused them (shown to the user).</summary>
@@ -285,9 +282,9 @@ namespace ArgyllSensorBridge
                 var args = _config.BuildSpotreadArgs(_baseDir, _fallbacks);
                 if (StartOnce(args))
                 {
-                    bool converting = _config.ObserverInEffect(_baseDir, _fallbacks);
-                    _convertFrom = converting ? ArgyllConfig.NormalizeObserver(_config.Observer) : null;
-                    if (_config.Uses2015Observer && !converting && !_fallbacks.ObserverUnavailable)
+                    bool use2015 = _config.ObserverInEffect(_baseDir, _fallbacks);
+                    _observer2015 = use2015 ? ArgyllConfig.NormalizeObserver(_config.Observer) : null;
+                    if (_config.Uses2015Observer && !use2015 && !_fallbacks.ObserverUnavailable)
                         AddNote(MeterKinds.Classify(_config.MeterName) == MeterKind.Klein ? ObserverKleinNote : ObserverNotUsedNote);
                     ArgyllConfig.StripObserverArg(_config.ExtraArgs, out bool hadObserverArg);
                     if (hadObserverArg)
@@ -476,17 +473,7 @@ namespace ArgyllSensorBridge
                             double x = Math.Max(1e-6, rawX * scale);
                             double y = Math.Max(1e-6, rawY * scale);
                             double z = Math.Max(1e-6, rawZ * scale);
-                            double measuredX = x / (x + y + z), measuredY = y / (x + y + z);
-                            var convertFrom = _convertFrom;
-                            if (convertFrom != null && ObserverAdaptation.ToAutoCal(convertFrom, ref x, ref y, ref z))
-                            {
-                                x = Math.Max(1e-6, x); y = Math.Max(1e-6, y); z = Math.Max(1e-6, z);
-                                Log($"{convertFrom} observer reading xy=({measuredX:F4}, {measuredY:F4}), converted to AutoCal's 1931 numbers (CRT reference)");
-                            }
-                            else
-                            {
-                                convertFrom = null;
-                            }
+                            var observer = _observer2015;
 
                             // Wait for spotread to print the next ready prompt (or calibration prompt) before clearing _needsResync
                             bool sawPrompt = WaitForPromptTail(3000);
@@ -502,11 +489,10 @@ namespace ArgyllSensorBridge
                                 Y = y,
                                 Z = z,
                                 RawLine = m.Value,
-                                ConvertedFromObserver = convertFrom,
-                                MeasuredChromaticityX = measuredX,
-                                MeasuredChromaticityY = measuredY
+                                Observer = observer
                             };
-                            Log($"Reading XYZ=({x:F4}, {y:F4}, {z:F4}) xy=({reading.ChromaticityX:F4}, {reading.ChromaticityY:F4})");
+                            Log($"Reading XYZ=({x:F4}, {y:F4}, {z:F4}) xy=({reading.ChromaticityX:F4}, {reading.ChromaticityY:F4})" +
+                                (observer != null ? $", {observer} observer" : ""));
                             return true;
                         }
 

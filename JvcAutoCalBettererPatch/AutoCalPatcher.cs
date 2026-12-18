@@ -557,6 +557,7 @@ namespace JvcAutoCalBettererPatch
                 {
                     var selectItem = FindType(mod, "AppCtrl.SelectItem");
                     AttachArgyllButtonToSelectItem(selectItem, mod, bridgeDllPath, report);
+                    PatchObserverColourTemp(mod, bridgeDllPath, report);
                 }
 
                 mod.Write(destTempPath);
@@ -630,10 +631,49 @@ namespace JvcAutoCalBettererPatch
                 {
                     var selectItem = FindType(mod, "AppCtrl.SelectItem");
                     AttachArgyllButtonToSelectItem(selectItem, mod, bridgeDllPath, report);
+                    PatchObserverColourTemp(mod, bridgeDllPath, report);
                 }
 
                 mod.Write(destTempPath);
             }
+        }
+
+        /// <summary>
+        /// With a CIE 2015 observer the ArgyllCMS readings reach AutoCal unconverted, so AutoCal's 1931 Robertson table
+        /// would give the result screen a wrong colour temperature. AppControl.calcColotTemp (the same in AutoCal 13 v1.20
+        /// and 14 v2.0) reads that table (uvt) through ArgyllSensorBridge.ObserverColourTemp.RobertsonForDisplay, which
+        /// returns the table for the observer in use, or AutoCal's own with CIE 1931.
+        /// </summary>
+        private static void PatchObserverColourTemp(ModuleDefMD mod, string bridgeDllPath, PatchReport report)
+        {
+            using (var bridgeMod = ModuleDefMD.Load(File.ReadAllBytes(bridgeDllPath)))
+            {
+                var hook = FindType(bridgeMod, "ArgyllSensorBridge.ObserverColourTemp");
+                var mRobertson = mod.Import(FindMethod(hook, "RobertsonForDisplay"));
+                var appControl = FindType(mod, "AppCtrl.AppControl");
+                int loads = WrapFieldLoads(FindMethod(appControl, "calcColotTemp"), mRobertson, "uvt");
+                if (loads == 0)
+                    throw new InvalidOperationException("Expected the Robertson table in AppControl.calcColotTemp.");
+                report.Steps.Add($"Patched AppControl.calcColotTemp ({loads} Robertson table reads follow the ArgyllCMS observer).");
+            }
+        }
+
+        /// <summary>
+        /// Puts "callee(value)" right after every "ldfld" of one of <paramref name="fieldNames"/> in
+        /// <paramref name="method"/>, so the callee can hand back a different array. Returns how many it wrapped.
+        /// </summary>
+        private static int WrapFieldLoads(MethodDef method, IMethod callee, params string[] fieldNames)
+        {
+            method.Body.SimplifyBranches();
+            var loads = method.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldfld && i.Operand is IField f &&
+                fieldNames.Contains(f.Name.String)).ToList();
+            foreach (var load in loads)
+            {
+                var next = method.Body.Instructions[method.Body.Instructions.IndexOf(load) + 1];
+                InsertBefore(method.Body, next, new[] { Instruction.Create(OpCodes.Call, callee) }, redirectBranches: false);
+            }
+            method.Body.OptimizeBranches();
+            return loads.Count;
         }
 
         /// <summary>
