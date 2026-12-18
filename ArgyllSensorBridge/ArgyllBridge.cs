@@ -16,7 +16,10 @@ namespace ArgyllSensorBridge
         private static volatile SpotreadSession _session;
         private static SpotreadReading _lastReading;
         private static bool _hasPendingReading;
-        private static ArgyllConfig _activeConfig;
+        // Read without the lock by IsActive, which AutoCal's UI thread calls while a reading holds the lock.
+        private static volatile ArgyllConfig _activeConfig;
+        // The connect warning last shown, so reconnecting with the same result doesn't ask again.
+        private static string _lastConnectWarning;
 
         static ArgyllBridge()
         {
@@ -329,10 +332,10 @@ namespace ArgyllSensorBridge
         /// </summary>
         public static bool IsActive()
         {
-            lock (Sync)
-            {
-                return _activeConfig != null && _activeConfig.Enabled;
-            }
+            // No lock: DoMeasurement holds Sync for a whole reading, and every Sensor_Library hook asks this first,
+            // so taking the lock here would freeze AutoCal's UI (Back, closing the screen) until the reading ends.
+            var cfg = _activeConfig;
+            return cfg != null && cfg.Enabled;
         }
 
         /// <summary>
@@ -381,25 +384,58 @@ namespace ArgyllSensorBridge
             if (!IsActive()) return false;
             try
             {
-                var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    var program = asm.GetType("AppCtrl.Program", false);
-                    if (program == null) continue;
-                    var mainCtrl = program.GetField("mainCtrl", flags)?.GetValue(null);
-                    var sensorType = mainCtrl?.GetType().GetField("sensor_type", flags);
-                    if (sensorType == null) break;
-                    return Convert.ToInt32(sensorType.GetValue(mainCtrl)) == 3; // SensorType.I1PRO
-                }
+                var sensorType = ReadAutoCalField("sensor_type");
+                if (sensorType != null)
+                    return Convert.ToInt32(sensorType) == 3; // SensorType.I1PRO
             }
             catch { }
             return true; // AutoCal's sensor can't be read: the ArgyllCMS tile being picked is all there is to go on.
+        }
+
+        /// <summary>A field of AutoCal's AppControl (Program.mainCtrl), or null if there is no such field.</summary>
+        private static object ReadAutoCalField(string name)
+        {
+            var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                var program = asm.GetType("AppCtrl.Program", false);
+                if (program == null) continue;
+                var mainCtrl = program.GetField("mainCtrl", flags)?.GetValue(null);
+                var field = mainCtrl?.GetType().GetField(name, flags);
+                return field?.GetValue(mainCtrl);
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// What the user should know before calibrating with this session: options spotread refused or couldn't use
+        /// (a correction, the CIE 2015 observer, projector mode), and AutoCal's own reference-meter correction, which
+        /// AutoCal 14 also applies to ArgyllCMS readings. Null when there is nothing to say.
+        /// </summary>
+        private static string ConnectWarning(SpotreadSession session)
+        {
+            // Only what changes the calibration: projector mode falling back to Display mode (the same readings) and
+            // trying the observer's older name (a refusal there adds its own note) aren't worth stopping for.
+            var lines = new System.Collections.Generic.List<string>();
+            foreach (var note in session.AdjustmentNotes)
+                if (note != SpotreadFallbacks.DisplayModeNote && note != SpotreadFallbacks.OldObserverNameNote)
+                    lines.Add(note);
+            try
+            {
+                if (ReadAutoCalField("refmeter_Enabled") is bool refMeter && refMeter)
+                    lines.Add("AutoCal's Reference Meter Emulating correction is on, and AutoCal applies it to ArgyllCMS " +
+                              "readings too, on top of any .ccss/.ccmx correction picked here. Keep it on only if it was " +
+                              "made with this meter and correction.");
+            }
+            catch { }
+            return lines.Count == 0 ? null : string.Join("\n\n", lines);
         }
 
         public static int OpenDevice()
         {
             // Force-stop any lingering session before acquiring lock so UI never stalls
             _session?.ForceStop();
+            string warning;
 
             lock (Sync)
             {
@@ -425,8 +461,25 @@ namespace ArgyllSensorBridge
                 _lastReading = null;
                 _hasPendingReading = false;
                 ObserverColourTemp.NoteSession(session.Observer2015);
-                return 0;
+                warning = ConnectWarning(session);
+                if (warning == null || warning == _lastConnectWarning)
+                    return 0;
+                _lastConnectWarning = warning;
             }
+
+            // Asked outside the lock, so nothing else waits on the user. Without this, a dropped correction or
+            // observer would only show in the log, and the whole calibration would run without it.
+            if (SpotreadSession.TopmostPrompt(
+                    "The meter is connected. Before you calibrate:\n\n" + warning +
+                    "\n\nCalibrate with these settings? Click Cancel to disconnect and change them in the ArgyllCMS settings.",
+                    "ArgyllCMS Meter Settings", warning: true))
+                return 0;
+            lock (Sync)
+            {
+                _lastConnectWarning = null;
+            }
+            CloseDevice();
+            return -1;
         }
 
         public static int CloseDevice()
