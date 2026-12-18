@@ -4,9 +4,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 
 namespace ArgyllSensorBridge
 {
@@ -44,6 +44,12 @@ namespace ArgyllSensorBridge
     /// </summary>
     public sealed class SpotreadFallbacks
     {
+        /// <summary>Fallback notes that change nothing about the readings: Connect Meter doesn't warn about them.</summary>
+        public const string OldObserverNameNote =
+            "This ArgyllCMS version may use the older name for the CIE 2015 observer (2012_2 or 2012_10), so that name is tried.";
+        public const string DisplayModeNote =
+            "This meter has no projector (telephoto) mode, so Display mode is used. Readings are the same absolute values.";
+
         /// <summary>The meter has no telephoto mode: read with -e instead of -p.</summary>
         public bool UseDisplayMode { get; private set; }
         /// <summary>The meter can't take the selected .ccss/.ccmx: leave -X out.</summary>
@@ -113,7 +119,7 @@ namespace ArgyllSensorBridge
             {
                 ObserverNamesKnown = true;
                 OldObserverNames = true;
-                note = "This ArgyllCMS version may use the older name for the CIE 2015 observer (2012_2 or 2012_10), so that name is tried.";
+                note = OldObserverNameNote;
                 return true;
             }
 
@@ -121,7 +127,7 @@ namespace ArgyllSensorBridge
                 output.IndexOf("Need telephoto spot capability", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 UseDisplayMode = true;
-                note = "This meter has no projector (telephoto) mode, so Display mode is used. Readings are the same absolute values.";
+                note = DisplayModeNote;
                 return true;
             }
 
@@ -186,6 +192,12 @@ namespace ArgyllSensorBridge
         private volatile bool _cancelled;
         private volatile bool _needsResync;
         private volatile bool _repositionPending;
+        // Set while a reading has cleared the buffer but not yet sent its newline: an abort there leaves spotread
+        // idle at its ready prompt (already cleared from the buffer), with nothing to drain.
+        private volatile bool _unsentRequest;
+        // Counts spotread starts. Reader threads of an earlier spotread still running after a restart drop their
+        // output, so it can't land in the new process's buffer or mark the new process as exited.
+        private volatile int _generation;
         private string _lastStartOutput;
         private bool _disposed;
         // The CIE 2015 observer spotread reads with (null: CIE 1931). A string reference, so reads and writes are atomic.
@@ -352,7 +364,9 @@ namespace ArgyllSensorBridge
 
             try
             {
+                int generation = Interlocked.Increment(ref _generation);
                 _exited = false;
+                _unsentRequest = false;
                 ClearBuffer();
                 var proc = Process.Start(psi);
                 if (proc == null)
@@ -362,9 +376,10 @@ namespace ArgyllSensorBridge
                     return false;
                 }
                 _process = proc;
+                ChildProcessJob.Add(proc);
 
-                _stdoutThread = new Thread(() => ReadStreamLoop(proc.StandardOutput, "OUT")) { IsBackground = true };
-                _stderrThread = new Thread(() => ReadStreamLoop(proc.StandardError, "ERR")) { IsBackground = true };
+                _stdoutThread = new Thread(() => ReadStreamLoop(proc.StandardOutput, "OUT", generation)) { IsBackground = true };
+                _stderrThread = new Thread(() => ReadStreamLoop(proc.StandardError, "ERR", generation)) { IsBackground = true };
                 _stdoutThread.Start();
                 _stderrThread.Start();
 
@@ -448,11 +463,18 @@ namespace ArgyllSensorBridge
                 try
                 {
                     _needsResync = true; // Armed before writing newline so ThreadAbortException always triggers resync
+                    _unsentRequest = true;
                     ClearBuffer();
-                    SendLine("");
+                    try { }
+                    finally
+                    {
+                        // In a finally block, so a Thread.Abort can't land between sending and recording it.
+                        SendLine("");
+                        _unsentRequest = false;
+                    }
 
                     var sw = Stopwatch.StartNew();
-                    var timeout = Math.Max(5000, _config.TimeoutMs);
+                    var timeout = ReadingTimeoutMs;
                     while (sw.ElapsedMilliseconds < timeout)
                     {
                         if (_cancelled || _disposed)
@@ -586,6 +608,15 @@ namespace ArgyllSensorBridge
             var proc = _process;
             if (proc == null || proc.HasExited || _exited)
                 return StartLocked();
+
+            if (_unsentRequest)
+            {
+                // The last reading stopped before asking spotread for anything: it is still at its ready prompt.
+                Log("Previous reading stopped before it was requested; spotread is still ready.");
+                _unsentRequest = false;
+                _needsResync = false;
+                return true;
+            }
 
             // Wait up to 15s for the interrupted in-flight reading to finish and return to the ready prompt
             var sw = Stopwatch.StartNew();
@@ -807,26 +838,36 @@ namespace ArgyllSensorBridge
             return lines.Length > 0 ? lines[0].Trim() : "";
         }
 
-        private static bool DefaultCalibrationPrompt(string message)
+        private static bool DefaultCalibrationPrompt(string message) =>
+            TopmostPrompt(message + "\n\nClick OK when ready to calibrate, or Cancel to abort.");
+
+        private static bool DefaultRepositionPrompt() =>
+            TopmostPrompt("Meter calibration finished.\n\nPut the meter back in its measuring position, aimed at the projector screen, " +
+                          "then click OK to continue. Cancel stops the measurement.");
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+        /// <summary>
+        /// An OK/Cancel prompt for AutoCal's measuring thread, which has no window of its own: shown on top of every
+        /// window and brought to the front, so it can't open behind AutoCal and leave the run looking hung.
+        /// </summary>
+        internal static bool TopmostPrompt(string text, string caption = "ArgyllCMS Instrument Calibration", bool warning = false)
         {
-            var result = MessageBox.Show(
-                message + "\n\nClick OK when ready to calibrate, or Cancel to abort.",
-                "ArgyllCMS Instrument Calibration",
-                MessageBoxButtons.OKCancel,
-                MessageBoxIcon.Information);
-            return result == DialogResult.OK;
+            const uint MB_OKCANCEL = 0x1, MB_ICONWARNING = 0x30, MB_ICONINFORMATION = 0x40, MB_SETFOREGROUND = 0x10000, MB_TOPMOST = 0x40000;
+            const int IDOK = 1;
+            return MessageBoxW(IntPtr.Zero, text, caption,
+                MB_OKCANCEL | (warning ? MB_ICONWARNING : MB_ICONINFORMATION) | MB_SETFOREGROUND | MB_TOPMOST) == IDOK;
         }
 
-        private static bool DefaultRepositionPrompt()
-        {
-            var result = MessageBox.Show(
-                "Meter calibration finished.\n\nPut the meter back in its measuring position, aimed at the projector screen, " +
-                "then click OK to continue. Cancel stops the measurement.",
-                "ArgyllCMS Instrument Calibration",
-                MessageBoxButtons.OKCancel,
-                MessageBoxIcon.Information);
-            return result == DialogResult.OK;
-        }
+        /// <summary>
+        /// How long one reading may take. Spectrometers (JETI, i1Pro) integrate for a long time on near-black patches,
+        /// so they get at least 90 s; a timed-out reading costs a resync and AutoCal gives up after three.
+        /// </summary>
+        private int ReadingTimeoutMs =>
+            MeterKinds.Classify(_config.MeterName) == MeterKind.Spectrometer
+                ? Math.Max(90000, _config.TimeoutMs)
+                : Math.Max(5000, _config.TimeoutMs);
 
         private void SendLine(string text)
         {
@@ -836,7 +877,7 @@ namespace ArgyllSensorBridge
             p.StandardInput.Flush();
         }
 
-        private void ReadStreamLoop(StreamReader reader, string tag)
+        private void ReadStreamLoop(StreamReader reader, string tag, int generation)
         {
             var buf = new char[512];
             try
@@ -848,6 +889,7 @@ namespace ArgyllSensorBridge
                     var chunk = new string(buf, 0, n);
                     lock (_bufLock)
                     {
+                        if (generation != _generation) break; // an earlier spotread's output, after a restart
                         _buffer.Append(chunk);
                     }
                     _dataSignal.Set();
@@ -859,7 +901,7 @@ namespace ArgyllSensorBridge
             }
             finally
             {
-                if (tag == "OUT")
+                if (tag == "OUT" && generation == _generation)
                     _exited = true;
                 try { _dataSignal.Set(); } catch { }
             }

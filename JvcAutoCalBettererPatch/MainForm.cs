@@ -220,12 +220,15 @@ namespace JvcAutoCalBettererPatch
 
             _btnUpdateArgyll = new Button
             {
-                Text = "Update ArgyllCMS",
+                Text = "Reinstall ArgyllCMS 3.5.0",
                 AutoSize = true,
                 Padding = new Padding(8, 2, 8, 2),
                 Anchor = AnchorStyles.Right
             };
             _btnUpdateArgyll.Click += BtnUpdateArgyll_Click;
+            new ToolTip().SetToolTip(_btnUpdateArgyll,
+                "Downloads ArgyllCMS 3.5.0, the release this patcher was tested with, from argyllcms.com, checks it,\n" +
+                "and puts its spotread.exe in the AutoCal folder, replacing the one there (even a newer one).");
 
             var lblWorkflowHint = new Label
             {
@@ -544,6 +547,12 @@ namespace JvcAutoCalBettererPatch
             // Elevate first: an elevated patcher can also close an AutoCal or spotread running as Administrator.
             if (!EnsureWritableOrElevate(dir)) return;
             if (!EnsureAutoCalClosed()) return;
+            if (File.Exists(Path.Combine(GetTargetArgyllDir(), "spotread.exe")) &&
+                MessageBox.Show(this,
+                    "This replaces the ArgyllCMS in the AutoCal folder with ArgyllCMS 3.5.0, the release this patcher was tested " +
+                    "with, even if the one there is newer.\n\nReinstall ArgyllCMS 3.5.0?",
+                    "Reinstall ArgyllCMS", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                return;
 
             SetBusy(true);
             try
@@ -554,7 +563,7 @@ namespace JvcAutoCalBettererPatch
                     if (p.LogLine) Log(p.Status);
                 });
                 var path = await ArgyllDownloader.EnsureArgyllInstalledAsync(GetTargetArgyllDir(), forceDownload: true, prog, CancellationToken.None);
-                Log("spotread.exe updated at: " + path);
+                Log("ArgyllCMS reinstalled; spotread.exe at: " + path);
                 RefreshArgyllStatus();
             }
             catch (Exception ex)

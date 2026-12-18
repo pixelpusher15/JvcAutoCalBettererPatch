@@ -180,8 +180,13 @@ namespace ArgyllSensorBridge
             {
                 new ComboItem("Projector", "p"),
                 new ComboItem("Display / screen", "e"),
-                new ComboItem("Ambient light", "a")
+                new ComboItem("Ambient light (reads lux, not cd/m²)", "a")
             });
+            new ToolTip().SetToolTip(_cmbMode,
+                "Projector: aim the meter at the screen (or the lens), the usual choice.\n" +
+                "Display / screen: the meter against a screen; the same absolute readings.\n" +
+                "Ambient light: the meter's diffuser facing the projector. Colour is right, but it reads the light falling on\n" +
+                "it in lux, which AutoCal shows as cd/m², so the brightness shown is about π ÷ screen gain times the screen's.");
             AddRow(meterGrid, "Reading mode", _cmbMode);
             root.Controls.Add(meter);
 
@@ -577,6 +582,7 @@ namespace ArgyllSensorBridge
             try
             {
                 string prevVal = GetComboValue(_cmbPort, "0");
+                string prevName = _portNames.TryGetValue(prevVal, out var pn) ? pn : "";
                 var devices = await Task.Run(() => SpotreadSession.DetectDevices(spotread, out _));
 
                 if (IsDisposed) return;
@@ -600,6 +606,15 @@ namespace ArgyllSensorBridge
                 SelectComboValue(_cmbPort, prevVal);
                 if (meters.Count > 0 && prevVal == "0")
                     SelectComboValue(_cmbPort, meters[0].PortIndex.ToString(CultureInfo.InvariantCulture));
+                // spotread numbers ports in the order it finds them, so another meter or a USB-serial adapter can move
+                // the saved meter to a different number: follow the meter by name, not by its old number.
+                else if (prevVal != "0" && prevName.Length > 0 &&
+                         !string.Equals(_portNames.TryGetValue(prevVal, out var nowName) ? nowName : "", prevName, StringComparison.Ordinal))
+                {
+                    var same = meters.FirstOrDefault(d => string.Equals(MeterKinds.NameFromDescription(d.Description), prevName, StringComparison.Ordinal));
+                    if (same != null)
+                        SelectComboValue(_cmbPort, same.PortIndex.ToString(CultureInfo.InvariantCulture));
+                }
                 ApplyMeterKind();
 
                 if (meters.Count > 0)

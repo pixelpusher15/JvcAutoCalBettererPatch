@@ -546,7 +546,7 @@ namespace JvcAutoCalBettererPatch
                     if (options.UnlockWindowsAllModes)
                     {
                         UnlockAllModesInSetItemLoad(setItemLoad);
-                        report.Steps.Add("Patched SetItem.SetItem_Load (enabled 10%-100% selector in Gamma, Color, and Log modes, defaulting to 10%).");
+                        report.Steps.Add("Patched SetItem.SetItem_Load (enabled 10%-100% selector in Gamma, Color, and Log modes on NZ500/NZ700, defaulting to 10%).");
                     }
 
                     var doCalibScorpio = FindMethod(doCalib, "DoCalib_SCORPIO");
@@ -810,10 +810,21 @@ namespace JvcAutoCalBettererPatch
             return replaced;
         }
 
+        /// <summary>
+        /// Shows the window-size selector, defaulting to 10%, in every calibration mode on the NZ500/NZ700 (AutoCal's
+        /// b_scorpio_H/L flags). Stock AutoCal shows it only in Color mode; the condition becomes "Color mode, or an
+        /// NZ500/NZ700", so other projectors in the same branch (NZ800/NZ900 and the rest) keep AutoCal's own choice.
+        /// </summary>
         private static void UnlockAllModesInSetItemLoad(MethodDef setItemLoad)
         {
             setItemLoad.Body.SimplifyBranches();
             var instrs = setItemLoad.Body.Instructions;
+            var appControl = setItemLoad.Module.Find("AppCtrl.AppControl", false)
+                ?? throw new InvalidOperationException("Could not locate AppCtrl.AppControl.");
+            var scorpioH = appControl.FindField("b_scorpio_H_flag")
+                ?? throw new InvalidOperationException("Could not locate AppControl.b_scorpio_H_flag.");
+            var scorpioL = appControl.FindField("b_scorpio_L_flag")
+                ?? throw new InvalidOperationException("Could not locate AppControl.b_scorpio_L_flag.");
 
             int colorCalibIdx = -1;
             for (int i = 0; i < instrs.Count; i++)
@@ -832,8 +843,13 @@ namespace JvcAutoCalBettererPatch
             {
                 if (IsStloc(instrs[i]) && IsLdloc(instrs[i + 1]) && instrs[i + 2].OpCode == OpCodes.Brfalse)
                 {
-                    instrs[i + 1].OpCode = OpCodes.Ldc_I4_1;
-                    instrs[i + 1].Operand = null;
+                    InsertBefore(setItemLoad.Body, instrs[i + 2], new[]
+                    {
+                        Instruction.Create(OpCodes.Ldsfld, scorpioH),
+                        Instruction.Create(OpCodes.Or),
+                        Instruction.Create(OpCodes.Ldsfld, scorpioL),
+                        Instruction.Create(OpCodes.Or)
+                    }, redirectBranches: false);
                     patched = true;
                     break;
                 }
