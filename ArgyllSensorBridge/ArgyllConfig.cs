@@ -60,9 +60,8 @@ namespace ArgyllSensorBridge
         public string ReplacedObserver { get; private set; }
 
         /// <summary>
-        /// Only the 1931 and the two 2015 observers are offered: AutoCal's targets are 1931 values, and the bridge
-        /// converts 2015 readings to them (<see cref="ObserverAdaptation"/>). Anything else saved by an older
-        /// version falls back to 1931.
+        /// Only the 1931 and the two 2015 observers are offered. 2015 readings reach AutoCal unconverted, as Calman
+        /// and HCFR use them. Anything else saved by an older version falls back to 1931.
         /// </summary>
         public static string NormalizeObserver(string observer)
         {
@@ -72,7 +71,7 @@ namespace ArgyllSensorBridge
             return Observer1931;
         }
 
-        /// <summary>True for the observers whose readings are converted to AutoCal's 1931 numbers.</summary>
+        /// <summary>True for the two CIE 2015 observers.</summary>
         public static bool Is2015Observer(string observer)
         {
             var o = NormalizeObserver(observer);
@@ -272,8 +271,8 @@ namespace ArgyllSensorBridge
         }
 
         /// <summary>
-        /// True when spotread is given the 2015 observer, so its readings must be converted to AutoCal's 1931 numbers.
-        /// BuildSpotreadArgs and the reading conversion both use this, so they can't disagree.
+        /// True when spotread is given the 2015 observer. BuildSpotreadArgs and the session's record of the observer
+        /// in use both take it from here, so they can't disagree.
         /// </summary>
         public bool ObserverInEffect(string baseDir, SpotreadFallbacks fallbacks)
         {
@@ -288,7 +287,7 @@ namespace ArgyllSensorBridge
 
         /// <summary>
         /// Removes any -Q option ("-Q 2015_2", "-Q2015_2", "-Q \"my.cmf\"") from the extra arguments: the observer
-        /// comes only from the Observer setting, which also decides whether readings are converted. Quoted values are
+        /// comes only from the Observer setting. Quoted values are
         /// left alone, and an option after a bare -Q is not taken as its value. <paramref name="removed"/> says whether
         /// there was one.
         /// </summary>

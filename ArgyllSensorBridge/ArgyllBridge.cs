@@ -48,6 +48,15 @@ namespace ArgyllSensorBridge
                 if (nativeI1Pro != null)
                     nativeI1Pro.MouseDown += (s, e) => ReleaseForNativeI1Pro(selectItemForm);
 
+                // Any of AutoCal's own sensor tiles (icon1, icon6PRO, ...): its readings are plain CIE 1931, so the
+                // result screen's colour temperature goes back to AutoCal's own table.
+                foreach (var f in selectItemForm.GetType().GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                {
+                    if (!f.Name.StartsWith("icon", StringComparison.Ordinal) || f.Name.IndexOf('_') >= 0) continue;
+                    if (f.GetValue(selectItemForm) is Control tile)
+                        tile.MouseDown += (s, e) => ObserverColourTemp.NoteNativeSensor();
+                }
+
                 int tileX = 485;
                 int tileY = 321;
                 const int tileSize = 80;
@@ -398,6 +407,7 @@ namespace ArgyllSensorBridge
                 _session = session;
                 _lastReading = null;
                 _hasPendingReading = false;
+                ObserverColourTemp.NoteSession(session.Observer2015);
                 return 0;
             }
         }

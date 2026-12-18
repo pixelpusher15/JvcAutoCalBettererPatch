@@ -245,14 +245,12 @@ namespace ArgyllSensorBridge
             });
             new ToolTip().SetToolTip(_cmbObserver,
                 "CIE 1931 2°: the standard. Matches other people's meters and calibrations.\n" +
-                "CIE 2015 2°: measures with the newer CIE 2015 observer and converts each reading so the\n" +
-                "projector ends up looking, to that observer, like a CRT calibrated to BT.709/D65. Narrow-band (laser) light\n" +
-                "fools the 1931 observer, mostly in white and blue. Not an industry standard; other meters will read it as off.\n" +
+                "CIE 2015 2°: the meter reads with the newer CIE 2015 observer, which narrow-band (laser) light fools less\n" +
+                "than 1931, mostly in white and blue.\n" +
                 "CIE 2015 10°: the same with the large-field (10°) observer, which sees colours across a wider part of the eye.\n" +
-                "Both need a recognised spectrometer, or a .ccss correction the meter accepts.\n" +
-                "With either 2015 observer, pick AutoCal's white as usual (D65 for most video) and don't change it to allow\n" +
-                "for the observer: the conversion already does that, so changing the white too would apply it twice.\n" +
-                "HCFR and Calman don't convert readings, so with a 2015 observer there you enter the white yourself.");
+                "With either 2015 observer, AutoCal gets the readings as that observer measures them, the way Calman and HCFR\n" +
+                "use them: its targets (D65, BT.709) are reached in that observer's numbers.\n" +
+                "Both need a recognised spectrometer, or a .ccss correction the meter accepts.");
             _cmbObserver.SelectedIndexChanged += (s, e) =>
             {
                 if (!_loadingConfig) _replacedObserverNote = null;
@@ -503,7 +501,7 @@ namespace ArgyllSensorBridge
                 if (!ArgyllConfig.ObserverCanChange(kind, MeterKinds.UsesCorrection(kind, corr) ? corr : null))
                     notes.Add(kind == MeterKind.Klein ? SpotreadSession.ObserverKleinNote : SpotreadSession.ObserverNotUsedNote);
                 else
-                    notes.Add(WhitePointNote(GetComboValue(_cmbObserver, ArgyllConfig.Observer1931)));
+                    notes.Add(WhitePointNote);
             }
             ArgyllConfig.StripObserverArg(_txtExtraArgs?.Text, out bool hasQ);
             if (hasQ)
@@ -513,18 +511,13 @@ namespace ArgyllSensorBridge
         }
 
         /// <summary>
-        /// Tells the user to pick AutoCal's white as usual with a 2015 observer, since the conversion already allows for
-        /// the observer, and gives the white it measures with D65, for checking with another program set to that observer.
+        /// Says what a 2015 observer means for AutoCal's targets: readings are used as that observer measures them, so
+        /// the targets are reached in its numbers, and a custom white is entered in its numbers too.
         /// </summary>
-        internal static string WhitePointNote(string observer)
-        {
-            ObserverAdaptation.WhiteTarget(observer, out double x, out double y);
-            var inv = System.Globalization.CultureInfo.InvariantCulture;
-            return "Pick AutoCal's white as usual (D65 for most video) and don't change it to allow for this observer: " +
-                   "each reading is already converted. With D65, this observer measures the white at x " +
-                   x.ToString("0.0000", inv) + ", y " + y.ToString("0.0000", inv) + ". HCFR and Calman don't convert " +
-                   "readings: to check with them set to this observer, use that white as their target.";
-        }
+        internal const string WhitePointNote =
+            "AutoCal gets the readings as this observer measures them, so its targets (D65 at x 0.3127, y 0.3290, and " +
+            "BT.709) are reached in this observer's numbers. HCFR or Calman set to the same observer show them on target. " +
+            "For a different white, enter it in Create Profile in this observer's numbers.";
 
         private void UpdateDisplayTypeEnabled()
         {
@@ -737,8 +730,8 @@ namespace ArgyllSensorBridge
                 if (reading != null)
                 {
                     var what = showedWhite ? "100% white" : "Test OK";
-                    var observerText = reading.AdaptedFrom2015
-                        ? $"\nCIE 2015 {(reading.ConvertedFromObserver == ArgyllConfig.Observer2015_10 ? "10°" : "2°")} observer: measured xy {reading.MeasuredChromaticityX:F4}, {reading.MeasuredChromaticityY:F4}; shown as AutoCal will see it."
+                    var observerText = reading.Observer != null
+                        ? $"\nRead with the CIE 2015 {(reading.Observer == ArgyllConfig.Observer2015_10 ? "10°" : "2°")} observer; AutoCal gets these values as they are."
                         : "";
                     SetStatus($"{what}: {reading.Y:F2} cd/m², xy {reading.ChromaticityX:F4}, {reading.ChromaticityY:F4}  (XYZ {reading.X:F3}, {reading.Y:F3}, {reading.Z:F3}){observerText}{noteText}", Color.DarkGreen);
                 }
