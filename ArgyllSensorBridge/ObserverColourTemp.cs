@@ -9,16 +9,14 @@ namespace ArgyllSensorBridge
     /// 2015 readings reach AutoCal unconverted, so the x, y it shows are that observer's. AutoCal works out the colour
     /// temperature, and its distance from the Planckian locus, with a Robertson table (uvt) built for CIE 1931: applied
     /// to 2015 10° x, y it reads about 50 K low (a few kelvin for 2015 2°). The patched calcColotTemp reads its table through
-    /// <see cref="RobertsonForDisplay"/>, which stands in the same table built for the 2015 observer. With CIE 1931 (or
-    /// AutoCal's own meters) AutoCal's table is used as it is.
+    /// <see cref="RobertsonForDisplay"/>, which stands in the same table built for the 2015 observer while AutoCal is
+    /// measuring with an ArgyllCMS meter that reads with it. With CIE 1931, or AutoCal's own meters, AutoCal's table is
+    /// used as it is.
     /// </summary>
     public static class ObserverColourTemp
     {
         private static readonly object Sync = new object();
-        private static bool _sessionKnown;
         private static string _session;
-        private static string _saved;
-        private static DateTime _savedCheckedUtc = DateTime.MinValue;
 
         /// <summary>
         /// Records the CIE 2015 observer an ArgyllCMS meter session reads with (null: CIE 1931) when AutoCal connects it.
@@ -27,46 +25,23 @@ namespace ArgyllSensorBridge
         {
             lock (Sync)
             {
-                _sessionKnown = true;
                 _session = ArgyllConfig.Is2015Observer(observer2015) ? ArgyllConfig.NormalizeObserver(observer2015) : null;
             }
         }
 
-        /// <summary>One of AutoCal's own sensor tiles was picked: its readings are plain CIE 1931.</summary>
-        public static void NoteNativeSensor() => NoteSession(null);
-
         /// <summary>
-        /// The CIE 2015 observer AutoCal's readings were taken with, or null for CIE 1931. Once a meter has been connected
-        /// in this AutoCal session, that meter decides; before that, the saved ArgyllCMS settings do.
+        /// The CIE 2015 observer AutoCal's readings are taken with, or null for CIE 1931: the observer of the last
+        /// ArgyllCMS session AutoCal connected, while AutoCal's current sensor is still the ArgyllCMS meter. The saved
+        /// settings alone never count, so AutoCal's own meters always get AutoCal's table.
         /// </summary>
         public static string Current()
         {
+            string session;
             lock (Sync)
             {
-                if (_sessionKnown)
-                    return _session;
-                if ((DateTime.UtcNow - _savedCheckedUtc).TotalSeconds < 2)
-                    return _saved;
+                session = _session;
             }
-
-            string saved = null;
-            try
-            {
-                var cfg = ArgyllConfig.Load();
-                if (cfg.Enabled && cfg.ObserverInEffect(null, null))
-                    saved = ArgyllConfig.NormalizeObserver(cfg.Observer);
-            }
-            catch
-            {
-                saved = null;
-            }
-
-            lock (Sync)
-            {
-                _saved = saved;
-                _savedCheckedUtc = DateTime.UtcNow;
-                return _sessionKnown ? _session : saved;
-            }
+            return session != null && ArgyllBridge.MeasuringWithArgyll() ? session : null;
         }
 
         /// <summary>

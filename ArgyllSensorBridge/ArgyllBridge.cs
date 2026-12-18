@@ -48,15 +48,6 @@ namespace ArgyllSensorBridge
                 if (nativeI1Pro != null)
                     nativeI1Pro.MouseDown += (s, e) => ReleaseForNativeI1Pro(selectItemForm);
 
-                // Any of AutoCal's own sensor tiles (icon1, icon6PRO, ...): its readings are plain CIE 1931, so the
-                // result screen's colour temperature goes back to AutoCal's own table.
-                foreach (var f in selectItemForm.GetType().GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
-                {
-                    if (!f.Name.StartsWith("icon", StringComparison.Ordinal) || f.Name.IndexOf('_') >= 0) continue;
-                    if (f.GetValue(selectItemForm) is Control tile)
-                        tile.MouseDown += (s, e) => ObserverColourTemp.NoteNativeSensor();
-                }
-
                 int tileX = 485;
                 int tileY = 321;
                 const int tileSize = 80;
@@ -377,6 +368,32 @@ namespace ArgyllSensorBridge
             {
                 _activeConfig = null;
             }
+        }
+
+        /// <summary>
+        /// True when AutoCal's current sensor is the ArgyllCMS meter: the ArgyllCMS tile was picked in this AutoCal
+        /// session and AutoCal's sensor is the I1PRO slot (3) the bridge stands in for. AutoCal sets its sensor_type
+        /// only when a tile's click is acted on (a native tile sets its own type, and JVC's i1Pro tile also ends
+        /// <see cref="IsActive"/>), so a click AutoCal ignores or a native meter that fails to connect changes nothing.
+        /// </summary>
+        internal static bool MeasuringWithArgyll()
+        {
+            if (!IsActive()) return false;
+            try
+            {
+                var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    var program = asm.GetType("AppCtrl.Program", false);
+                    if (program == null) continue;
+                    var mainCtrl = program.GetField("mainCtrl", flags)?.GetValue(null);
+                    var sensorType = mainCtrl?.GetType().GetField("sensor_type", flags);
+                    if (sensorType == null) break;
+                    return Convert.ToInt32(sensorType.GetValue(mainCtrl)) == 3; // SensorType.I1PRO
+                }
+            }
+            catch { }
+            return true; // AutoCal's sensor can't be read: the ArgyllCMS tile being picked is all there is to go on.
         }
 
         public static int OpenDevice()
