@@ -3,7 +3,7 @@
 A patcher for JVC's AutoCal (Projector Calibration Software 14 v2.0 and 13 v1.20) that makes it a lot more useful:
 
 - **Use pretty much any meter.** Adds an ArgyllCMS button to AutoCal's sensor screen, so you can calibrate with an i1 Display Pro, Calibrite, SpyderX, i1Pro, JETI, Klein or anything else ArgyllCMS supports. Meter corrections for the NZ series and NP5 are built in.
-- **10% windows.** Unlocks AutoCal's 10% measurement window on the NZ500 and NZ700, and adds one to AutoCal 13 for the NZ7, NZ8 and NZ9. Full field measures differently from a 10% window on these projectors, so this makes a real difference.
+- **10% windows.** Unlocks AutoCal's 10% measurement window on the NZ500 and NZ700, and adds one to AutoCal 13 for the NZ7, NZ8 and NZ9 (not the NP5, it gets everything else). Full field measures differently from a 10% window on these projectors, so this makes a real difference.
 - **White point correction.** AutoCal misses D65 by about the same amount every time (around 6750K on my NZ500). The patch measures the miss once and corrects for it on every run after that. You can also pick a custom white.
 
 Your original AutoCal files are backed up and **Restore Original AutoCal** puts them back byte for byte.
@@ -75,9 +75,9 @@ Want a different white? Pick **Custom** and enter the x, y.
 
 NZ500, NZ700 (filter off/on), NZ900 (filter off/on), NZ7, NZ8 (filter off/on), NZ9 high laser (filter off/on) and NP5. No NZ800 yet. Drop your own `.ccss` / `.ccmx` in the folder that **Open CCSS folder** opens and it shows up in the list.
 
-## AutoCal 13 (NZ7 / NZ8 / NZ9)
+## AutoCal 13 (NZ7 / NZ8 / NZ9 / NP5)
 
-AutoCal 13 never had a window option. The patch adds AutoCal 14's (100% / 25% / 10%) using the same projector registers AutoCal 14 uses. AutoCal 13 runs on .NET 3.5 and the meter bridge needs .NET 4, so with ArgyllCMS turned on the patcher switches AutoCal 13 to .NET 4 (Restore puts it back). The white point correction isn't available in AutoCal 13 yet.
+AutoCal 13 never had a window option. The patch adds AutoCal 14's (100% / 25% / 10%) using the same projector registers AutoCal 14 uses. The NP5 doesn't get the window, it calibrates full screen like before, but the ArgyllCMS meter support works the same. AutoCal 13 runs on .NET 3.5 and the meter bridge needs .NET 4, so with ArgyllCMS turned on the patcher switches AutoCal 13 to .NET 4 (Restore puts it back). The white point correction isn't available in AutoCal 13 yet.
 
 **This hasn't been tested on an NZ7/8/9 yet.** If the window doesn't show up, pick 100% and let me know.
 
