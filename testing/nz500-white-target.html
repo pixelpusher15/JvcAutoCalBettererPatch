@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NZ500: AutoCal's own white vs the white-target build</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff;
+  --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
+  --good: #006c10;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+    --good: #53c556;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+  --good: #53c556;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { background: var(--page); color: var(--text-primary); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 28px 20px 48px; min-height: 100vh; }
+.wrap { max-width: 1120px; margin: 0 auto; }
+h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+.sub { color: var(--text-secondary); margin: 0 0 20px; max-width: 880px; }
+.note { color: var(--text-secondary); font-size: 12.5px; margin: 4px 0 10px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 18px 18px 14px; margin-bottom: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.tile .lab { color: var(--text-secondary); font-size: 12.5px; }
+.tile .val { font-size: 28px; font-weight: 600; margin: 2px 0; font-variant-numeric: tabular-nums; }
+.tile .was { color: var(--text-secondary); font-size: 12.5px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0 0 16px; font-size: 13px; color: var(--text-secondary); }
+.controls label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: var(--text-primary); }
+.controls input { accent-color: var(--text-primary); margin: 0; }
+.controls i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+.multiples { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 14px; }
+@media (max-width: 860px) { .multiples { grid-template-columns: repeat(2, 1fr); } }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font-family: inherit; }
+.tick { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.axis-title { fill: var(--text-secondary); font-size: 11px; }
+.dlabel { fill: var(--text-primary); font-size: 11px; }
+.panel-title { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 500; }
+details { margin-top: 8px; }
+summary { color: var(--text-secondary); cursor: pointer; font-size: 12.5px; }
+.tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.14); opacity: 0; transition: opacity .08s; z-index: 10; white-space: nowrap; }
+.tip b { font-weight: 600; }
+.hit { fill: transparent; cursor: default; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+  <h1>NZ500: AutoCal's own white vs the white-target build</h1>
+  <p class="sub">All three runs used patched AutoCal 14 v2.0 with a 10% window, an i1 Display Pro, the NZ500 Laser100 CCSS, CIE 1931, BT.709 / 6500K / gamma 2.4 and Light Power High. <b>B</b>: Natural, AutoCal aiming at its own white. <b>D2</b>: User 2 with a Custom profile whose white was pre-offset to reach D65 (profile gamma 2.4). <b>W2</b>: Natural with the new White target correction, which was measured by a 19-minute Color-only run (W1). Every measurement is HCFR 4.3 with the same meter, CCSS and observer, a 10% PGenerator window, and ΔE in ICtCp (ΔE ITP). Dec 18–19, 2026.</p>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="controls" id="controls"><span>Show:</span></div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>White point (CIE 1931 xy, zoomed)</h2>
+      <p class="note">Filled: HCFR. Hollow: AutoCal's own closing sweep. W1 is the uncorrected Color-only run whose white became the correction. Grid lines are 0.002 apart.</p>
+      <div id="c-white"></div>
+    </div>
+    <div class="card">
+      <h2>Greyscale distance from D65 (Δxy) by step</h2>
+      <p class="note">How far each grey step's colour sits from D65, ignoring brightness. B tracks evenly but about 0.006 off throughout; W2 sits within 0.002 from 70% up.</p>
+      <div id="c-dxy"></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Greyscale ΔE ITP by step</h2>
+      <p class="note">10–100% stimulus; 0% is the meter's own floor in every run.</p>
+      <div id="c-grey"></div>
+    </div>
+    <div class="card">
+      <h2>Point gamma by step</h2>
+      <p class="note">ln(Y/Y<sub>100</sub>) / ln(stimulus); the target is a 2.4 power law. D2's dark end is crushed.</p>
+      <div id="c-gamma"></div>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>100% primaries, secondaries and white: ΔE ITP</h2>
+      <p class="note">Measured at 100% stimulus.</p>
+      <div id="c-colours"></div>
+    </div>
+    <div class="card">
+      <h2>100% patches: luminance vs target</h2>
+      <p class="note">Measured Y against the BT.709 target for that run's white. Blue reads dim whenever white is pulled to D65 (D2 and W2).</p>
+      <div id="c-lum"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Saturation sweeps: ΔE ITP at 0/25/50/75/100% saturation, 100% stimulus</h2>
+    <p class="note">Same y-scale in every panel.</p>
+    <div class="multiples" id="c-sat"></div>
+  </div>
+
+  <div class="card">
+    <h2>Summary</h2>
+    <div id="t-summary"></div>
+    <details><summary>Greyscale table</summary><div id="t-grey"></div></details>
+    <details><summary>Colours table</summary><div id="t-colours"></div></details>
+    <details><summary>Saturation table</summary><div id="t-sat"></div></details>
+  </div>
+</div>
+<div class="tip" id="tip"></div>
+</div>
+
+<script>
+const S = [
+  { key: "b",  name: "B · AutoCal's own white", short: "B", color: "var(--series-1)" },
+  { key: "w2", name: "W2 · white target", short: "W2", color: "var(--series-2)" },
+  { key: "d2", name: "D2 · offset Custom profile", short: "D2", color: "var(--series-3)" },
+];
+const shown = { b: true, w2: true, d2: false };
+const steps = [10,20,30,40,50,60,70,80,90,100];
+const grey = {
+  b:  { de: [2.0,2.0,1.5,0.9,1.5,0.8,1.0,0.7,0.8,1.0],         dxy: [0.0077,0.0066,0.0051,0.0058,0.0066,0.0055,0.0072,0.0056,0.0059,0.0070], Y: [0.535,2.770,7.604,15.303,26.003,40.881,59.360,81.730,109.506,139.779] },
+  w2: { de: [2.0,2.3,1.7,0.8,1.2,1.2,0.1,0.2,0.5,0.2],         dxy: [0.0046,0.0046,0.0021,0.0014,0.0023,0.0037,0.0012,0.0013,0.0013,0.0015], Y: [0.550,2.826,7.767,15.659,26.835,41.276,61.560,84.119,113.332,143.923] },
+  d2: { de: [12.9,12.8,11.5,10.0,7.7,5.5,4.2,2.1,0.7,0.3],     dxy: [0.0064,0.0028,0.0028,0.0016,0.0043,0.0007,0.0018,0.0025,0.0033,0.0022], Y: [0.322,1.956,5.813,12.176,22.457,36.412,54.826,78.601,108.151,140.101] },
+};
+const colourNames = ["Red","Green","Blue","Cyan","Magenta","Yellow","White"];
+const colours = {
+  b:  [0.3,0.3,1.7,1.0,0.9,0.6,1.0],
+  w2: [0.3,0.6,2.6,0.2,0.6,0.3,0.2],
+  d2: [0.4,0.2,3.0,0.3,1.1,0.3,0.3],
+};
+const lumNames = ["Red","Green","Blue","Cyan","Magenta","Yellow"];
+const lum = { // [measured Y, target Y]
+  b:  [[29.706,29.7],[99.835,99.9],[10.206,10.1],[109.898,110.0],[39.918,39.8],[129.496,129.6]],
+  w2: [[30.639,30.6],[103.252,102.9],[10.044,10.4],[113.194,113.3],[40.616,41.0],[133.810,133.5]],
+  d2: [[29.855,29.8],[99.791,100.2],[9.527,10.1],[110.027,110.3],[39.369,39.9],[130.142,129.9]],
+};
+const lumPct = k => lum[k].map(([m, t]) => +((m / t - 1) * 100).toFixed(1));
+const sats = [0,25,50,75,100];
+const sat = {
+  Red:     { b: [1.4,0.4,0.6,0.4,0.4], w2: [0.9,0.5,0.4,0.4,0.3], d2: [7.7,6.8,6.6,4.6,0.4] },
+  Green:   { b: [1.0,0.7,0.7,0.2,0.4], w2: [0.4,0.4,0.4,0.4,0.8], d2: [1.8,1.5,1.7,1.9,0.3] },
+  Blue:    { b: [1.7,1.4,1.9,1.9,1.6], w2: [1.6,1.5,2.2,2.1,2.3], d2: [11.2,11.5,11.4,10.2,2.7] },
+  Cyan:    { b: [0.8,0.8,0.9,0.9,1.0], w2: [0.5,0.2,0.4,0.3,0.2], d2: [0.8,1.1,1.5,1.3,0.3] },
+  Magenta: { b: [0.6,1.2,1.3,0.8,1.0], w2: [0.9,0.4,1.0,0.5,0.6], d2: [5.9,6.0,6.0,4.4,1.0] },
+  Yellow:  { b: [0.8,0.8,0.8,0.6,0.6], w2: [0.2,0.4,0.2,0.4,0.6], d2: [0.8,0.9,1.3,1.6,0.3] },
+};
+const white = {
+  b:  { x: 0.3093, y: 0.3228, Y: 139.7 },
+  w2: { x: 0.3118, y: 0.3279, Y: 143.9 },
+  d2: { x: 0.3137, y: 0.3311, Y: 140.1 },
+};
+const autocalOwn = [
+  { key: "b",  label: "B (AutoCal)",  p: { x: 0.3094, y: 0.3224, Y: 140.7 }, note: "AutoCal's closing sweep, run B" },
+  { key: "b",  label: "W1 (AutoCal, Color only)", p: { x: 0.3093, y: 0.3232, Y: 141.2 }, note: "Uncorrected Color-only run: saved as the correction" },
+  { key: "w2", label: "W2 (AutoCal)", p: { x: 0.3120, y: 0.3281, Y: 145.5 }, note: "AutoCal's closing sweep, real readings" },
+  { key: "d2", label: "D2 (AutoCal)", p: { x: 0.3137, y: 0.3306, Y: 141.2 }, note: "AutoCal's closing sweep, run D2" },
+];
+const summary = [
+  ["White xy (target 0.3127, 0.3290)", "0.3093, 0.3228", "0.3118, 0.3278", "0.3137, 0.3311"],
+  ["White ΔE ITP / Δxy from D65", "1.0 / 0.0070", "0.2 / 0.0014", "0.3 / 0.0023"],
+  ["Greyscale ΔE ITP, average / max", "1.22 / 2.01", "1.03 / 2.25", "6.77 / 12.88"],
+  ["Average gamma (target 2.40)", "2.42", "2.43", "2.65"],
+  ["Colours ΔE ITP, average / max (incl. white)", "0.83 / 1.73", "0.68 / 2.56", "0.79 / 2.97"],
+  ["Saturation sweeps, average ΔE ITP", "0.92", "0.71", "3.78"],
+  ["Peak white, 10% window (cd/m²)", "139.8", "143.9", "140.1"],
+  ["AutoCal result screen: white CCT", "6747 K", "6549 K", "6440 K"],
+  ["Picture mode / colour profile", "Natural / BT.709", "Natural / BT.709", "User 2 / Custom 4"],
+];
+
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+const tip = document.getElementById("tip");
+function bindTip(node, html) {
+  node.addEventListener("pointermove", ev => { tip.innerHTML = html; tip.style.opacity = 1; const r = tip.getBoundingClientRect(); let x = ev.clientX + 14, y = ev.clientY + 14; if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - 14; if (y + r.height > innerHeight - 8) y = ev.clientY - r.height - 14; tip.style.left = x + "px"; tip.style.top = y + "px"; });
+  node.addEventListener("pointerleave", () => { tip.style.opacity = 0; });
+}
+function sw(c) { return `<i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${c};margin-right:6px"></i>`; }
+const fmt = v => (Math.abs(v) < 0.1 && v !== 0 ? v.toFixed(4) : (+v.toFixed(2)).toString());
+const niceMax = (v, step) => Math.max(step, Math.ceil(v / step) * step);
+
+// Tiles: the headline is W2, with B beside it.
+const tiles = [
+  ["White ΔE ITP from D65", "0.2", "B 1.0 · D2 0.3"],
+  ["Result screen white", "6549 K", "B 6747 K · D2 6440 K"],
+  ["Greyscale ΔE ITP (average)", "1.03", "B 1.22 · D2 6.77"],
+  ["Colours ΔE ITP (average)", "0.68", "B 0.83 · D2 0.79"],
+  ["Saturation ΔE ITP (average)", "0.71", "B 0.92 · D2 3.78"],
+  ["Peak white (cd/m²)", "143.9", "B 139.8 (+2.9%) · D2 140.1"],
+];
+const tileBox = document.getElementById("tiles");
+tiles.forEach(([lab, val, was]) => tileBox.insertAdjacentHTML("beforeend", `<div class="tile"><div class="lab">${lab} · W2</div><div class="val">${val}</div><div class="was">${was}</div></div>`));
+
+const ctl = document.getElementById("controls");
+S.forEach(s => {
+  const lab = document.createElement("label");
+  lab.innerHTML = `<input type="checkbox" ${shown[s.key] ? "checked" : ""}><i style="background:${s.color}"></i>${s.name}`;
+  lab.querySelector("input").addEventListener("change", e => { shown[s.key] = e.target.checked; render(); });
+  ctl.appendChild(lab);
+});
+
+function lineChart(target, { xs, xLabel, yMax, yMin = 0, yStep, yTitle, series, ref, w = 520, h = 280, pad = { l: 46, r: 40, t: 10, b: 36 }, title, endLabels = true, fmtX = v => v + "%", fmtY = v => +v.toFixed(3), fmtV = fmt }) {
+  const svg = el("svg", { viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": title || yTitle }, null);
+  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+  const x = v => pad.l + (v - xs[0]) / (xs[xs.length - 1] - xs[0]) * pw;
+  const y = v => pad.t + ph - (v - yMin) / (yMax - yMin) * ph;
+  for (let v = yMin; v <= yMax + 1e-9; v += yStep) {
+    el("line", { x1: pad.l, x2: pad.l + pw, y1: y(v), y2: y(v), stroke: Math.abs(v - yMin) < 1e-9 ? "var(--axis)" : "var(--grid)", "stroke-width": 1 }, svg);
+    el("text", { x: pad.l - 6, y: y(v) + 4, "text-anchor": "end", class: "tick" }, svg).textContent = fmtY(v);
+  }
+  xs.forEach(v => { el("text", { x: x(v), y: pad.t + ph + 16, "text-anchor": "middle", class: "tick" }, svg).textContent = fmtX(v); });
+  if (xLabel) el("text", { x: pad.l + pw / 2, y: h - 4, "text-anchor": "middle", class: "axis-title" }, svg).textContent = xLabel;
+  if (ref && ref.value != null) {
+    el("line", { x1: pad.l, x2: pad.l + pw, y1: y(ref.value), y2: y(ref.value), stroke: "var(--text-secondary)", "stroke-width": 1, "stroke-dasharray": "4 3" }, svg);
+    el("text", { x: pad.l + 6, y: y(ref.value) + 14, class: "tick" }, svg).textContent = ref.label;
+  }
+  const ends = [];
+  series.forEach(s => {
+    const pts = s.values.map((v, i) => [x(xs[i]), y(Math.min(Math.max(v, yMin), yMax))]);
+    el("path", { d: "M" + pts.map(p => p.join(",")).join("L"), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    pts.forEach(p => el("circle", { cx: p[0], cy: p[1], r: 3.5, fill: s.color, stroke: "var(--surface-1)", "stroke-width": 1.5 }, svg));
+    ends.push({ y: pts[pts.length - 1][1], s });
+  });
+  if (endLabels && series.length > 1) {
+    ends.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
+    ends.forEach(e => el("text", { x: pad.l + pw + 8, y: e.y + 4, class: "dlabel" }, svg).textContent = e.s.short);
+  }
+  xs.forEach((v, i) => {
+    const half = pw / (xs.length - 1) / 2;
+    const r = el("rect", { x: x(v) - half, y: pad.t, width: half * 2, height: ph, class: "hit" }, svg);
+    const html = `<b>${fmtX(v)}</b><br>` + series.map(s => `${sw(s.color)}${s.name}: <b>${fmtV(s.values[i])}</b>`).join("<br>");
+    const cross = el("line", { x1: x(v), x2: x(v), y1: pad.t, y2: pad.t + ph, stroke: "var(--axis)", "stroke-width": 1, opacity: 0 }, svg);
+    r.addEventListener("pointerenter", () => cross.setAttribute("opacity", 1));
+    r.addEventListener("pointerleave", () => cross.setAttribute("opacity", 0));
+    bindTip(r, html);
+  });
+  if (yTitle) el("text", { x: 12, y: pad.t + ph / 2, transform: `rotate(-90 12 ${pad.t + ph / 2})`, "text-anchor": "middle", class: "axis-title" }, svg).textContent = yTitle;
+  target.appendChild(svg);
+}
+
+function barChart(target, { names, series, yMin, yMax, yStep, yTitle, fmtV = v => v, labelIdx = [], unit = "" }) {
+  const w = 520, h = 280, pad = { l: 46, r: 10, t: 14, b: 36 };
+  const svg = el("svg", { viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": yTitle });
+  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+  const y = v => pad.t + ph - (v - yMin) / (yMax - yMin) * ph;
+  for (let v = yMin; v <= yMax + 1e-9; v += yStep) {
+    el("line", { x1: pad.l, x2: pad.l + pw, y1: y(v), y2: y(v), stroke: Math.abs(v) < 1e-9 ? "var(--axis)" : "var(--grid)" }, svg);
+    el("text", { x: pad.l - 6, y: y(v) + 4, "text-anchor": "end", class: "tick" }, svg).textContent = (+v.toFixed(1)) + unit;
+  }
+  const n = series.length, gw = pw / names.length, bw = Math.min(18, (gw - 14 - (n - 1) * 2) / n);
+  names.forEach((c, gi) => {
+    const gx = pad.l + gi * gw + (gw - (bw * n + (n - 1) * 2)) / 2;
+    series.forEach((s, si) => {
+      const v = s.values[gi], bx = gx + si * (bw + 2), base = y(0), top = y(Math.max(Math.min(v, yMax), yMin));
+      const hgt = Math.abs(base - top), r = Math.min(4, hgt / 2);
+      if (v >= 0) el("path", { d: `M${bx},${base}V${top + r}Q${bx},${top} ${bx + r},${top}H${bx + bw - r}Q${bx + bw},${top} ${bx + bw},${top + r}V${base}Z`, fill: s.color }, svg);
+      else el("path", { d: `M${bx},${base}V${top - r}Q${bx},${top} ${bx + r},${top}H${bx + bw - r}Q${bx + bw},${top} ${bx + bw},${top - r}V${base}Z`, fill: s.color }, svg);
+      if (labelIdx.includes(gi)) el("text", { x: bx + bw / 2, y: v >= 0 ? top - 5 : top + 13, "text-anchor": "middle", class: "dlabel" }, svg).textContent = fmtV(v);
+    });
+    el("text", { x: pad.l + gi * gw + gw / 2, y: pad.t + ph + 16, "text-anchor": "middle", class: "tick" }, svg).textContent = c;
+    const hit = el("rect", { x: pad.l + gi * gw, y: pad.t, width: gw, height: ph, class: "hit" }, svg);
+    bindTip(hit, `<b>${c}</b><br>` + series.map(s => `${sw(s.color)}${s.name}: <b>${fmtV(s.values[gi])}</b>`).join("<br>"));
+  });
+  el("text", { x: 12, y: pad.t + ph / 2, transform: `rotate(-90 12 ${pad.t + ph / 2})`, "text-anchor": "middle", class: "axis-title" }, svg).textContent = yTitle;
+  target.appendChild(svg);
+}
+
+function whiteChart(target, vis) {
+  const w = 520, h = 330, pad = { l: 56, r: 16, t: 10, b: 40 };
+  const svg = el("svg", { viewBox: `0 0 ${w} ${h}`, role: "img", "aria-label": "White point in CIE xy" });
+  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+  const x0 = 0.3070, x1 = 0.3160, y0 = 0.3200, y1 = 0.3330;
+  const X = v => pad.l + (v - x0) / (x1 - x0) * pw, Y = v => pad.t + ph - (v - y0) / (y1 - y0) * ph;
+  for (let v = 0.308; v <= x1 + 1e-9; v += 0.002) { el("line", { x1: X(v), x2: X(v), y1: pad.t, y2: pad.t + ph, stroke: "var(--grid)" }, svg); el("text", { x: X(v), y: pad.t + ph + 16, "text-anchor": "middle", class: "tick" }, svg).textContent = v.toFixed(3); }
+  for (let v = 0.320; v <= y1 + 1e-9; v += 0.002) { el("line", { x1: pad.l, x2: pad.l + pw, y1: Y(v), y2: Y(v), stroke: "var(--grid)" }, svg); el("text", { x: pad.l - 6, y: Y(v) + 4, "text-anchor": "end", class: "tick" }, svg).textContent = v.toFixed(3); }
+  el("text", { x: pad.l + pw / 2, y: h - 4, "text-anchor": "middle", class: "axis-title" }, svg).textContent = "x";
+  el("text", { x: 10, y: pad.t + ph / 2 + 4, "text-anchor": "middle", class: "axis-title" }, svg).textContent = "y";
+  const dx = X(0.3127), dy = Y(0.3290);
+  el("circle", { cx: dx, cy: dy, r: (X(0.3137) - X(0.3127)), fill: "none", stroke: "var(--axis)", "stroke-dasharray": "3 3" }, svg);
+  el("path", { d: `M${dx - 8},${dy}H${dx + 8}M${dx},${dy - 8}V${dy + 8}`, stroke: "var(--text-primary)", "stroke-width": 2 }, svg);
+  el("text", { x: dx - 10, y: dy - 10, "text-anchor": "end", class: "dlabel" }, svg).textContent = "D65";
+  const pts = [];
+  vis.forEach(s => pts.push({ p: white[s.key], s, hollow: false, label: s.short + " (HCFR)", note: "HCFR, 10% window" }));
+  autocalOwn.forEach(a => { const s = S.find(q => q.key === a.key); if (shown[a.key]) pts.push({ p: a.p, s, hollow: true, label: a.label, note: a.note }); });
+  const off = { "B (HCFR)": [-10, 4], "B (AutoCal)": [10, 15], "W1 (AutoCal, Color only)": [10, -7], "W2 (HCFR)": [-10, 12], "W2 (AutoCal)": [10, 15], "D2 (HCFR)": [10, -7], "D2 (AutoCal)": [10, 15] };
+  pts.forEach(o => {
+    const cx = X(o.p.x), cy = Y(o.p.y);
+    el("circle", { cx, cy, r: 6, fill: o.hollow ? "var(--surface-1)" : o.s.color, stroke: o.hollow ? o.s.color : "var(--surface-1)", "stroke-width": 2 }, svg);
+    const [ox, oy] = off[o.label] || [10, 4];
+    el("text", { x: cx + ox, y: cy + oy, "text-anchor": ox < 0 ? "end" : "start", class: "dlabel" }, svg).textContent = o.label;
+    const hit = el("circle", { cx, cy, r: 13, class: "hit" }, svg);
+    bindTip(hit, `${sw(o.s.color)}<b>${o.label}</b><br>xy ${o.p.x.toFixed(4)}, ${o.p.y.toFixed(4)} · ${o.p.Y} cd/m²<br>${o.note}`);
+  });
+  target.appendChild(svg);
+}
+
+function table(id, head, rows) { document.getElementById(id).innerHTML = `<table><thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`; }
+
+function render() {
+  ["c-white", "c-dxy", "c-grey", "c-gamma", "c-colours", "c-lum", "c-sat"].forEach(id => document.getElementById(id).innerHTML = "");
+  const vis = S.filter(s => shown[s.key]);
+  if (!vis.length) return;
+  whiteChart(document.getElementById("c-white"), vis);
+
+  const dxyMax = niceMax(Math.max(...vis.flatMap(s => grey[s.key].dxy)), 0.002);
+  lineChart(document.getElementById("c-dxy"), { xs: steps, xLabel: "Stimulus", yMax: dxyMax, yStep: 0.002, yTitle: "Δxy from D65", fmtY: v => v.toFixed(3),
+    series: vis.map(s => ({ ...s, values: grey[s.key].dxy })) });
+
+  const deMax = niceMax(Math.max(...vis.flatMap(s => grey[s.key].de)), 1);
+  lineChart(document.getElementById("c-grey"), { xs: steps, xLabel: "Stimulus", yMax: deMax, yStep: deMax > 6 ? 2 : 0.5, yTitle: "ΔE ITP", fmtY: v => +v.toFixed(1),
+    series: vis.map(s => ({ ...s, values: grey[s.key].de })) });
+
+  const pg = k => grey[k].Y.slice(0, 9).map((Y, i) => Math.log(Y / grey[k].Y[9]) / Math.log(steps[i] / 100));
+  const gMax = niceMax(Math.max(2.5, ...vis.flatMap(s => pg(s.key))), 0.1);
+  lineChart(document.getElementById("c-gamma"), { xs: steps.slice(0, 9), xLabel: "Stimulus", yMin: 2.2, yMax: gMax, yStep: 0.1, yTitle: "Point gamma", fmtY: v => v.toFixed(1),
+    ref: { value: 2.4, label: "target 2.4" }, series: vis.map(s => ({ ...s, values: pg(s.key) })) });
+
+  const cMax = niceMax(Math.max(...vis.flatMap(s => colours[s.key])), 0.5);
+  barChart(document.getElementById("c-colours"), { names: colourNames, yMin: 0, yMax: cMax, yStep: 0.5, yTitle: "ΔE ITP", labelIdx: [2, 6],
+    series: vis.map(s => ({ ...s, values: colours[s.key] })) });
+
+  const lv = vis.flatMap(s => lumPct(s.key));
+  const lMax = niceMax(Math.max(2, ...lv), 1), lMin = -niceMax(Math.max(2, ...lv.map(v => -v)), 1);
+  barChart(document.getElementById("c-lum"), { names: lumNames, yMin: lMin, yMax: lMax, yStep: 1, yTitle: "Luminance error", unit: "%", labelIdx: [2], fmtV: v => (v > 0 ? "+" : "") + v + "%",
+    series: vis.map(s => ({ ...s, values: lumPct(s.key) })) });
+
+  const sMax = niceMax(Math.max(...vis.flatMap(s => Object.values(sat).flatMap(c => c[s.key]))), vis.some(s => s.key === "d2") ? 4 : 1);
+  const satBox = document.getElementById("c-sat");
+  Object.keys(sat).forEach(c => {
+    const d = document.createElement("div");
+    satBox.appendChild(d);
+    lineChart(d, { xs: sats, xLabel: null, yMax: sMax, yStep: sMax > 4 ? 4 : 1, yTitle: null, w: 330, h: 190, pad: { l: 30, r: 12, t: 22, b: 24 }, endLabels: false, title: c + " saturation", fmtY: v => +v.toFixed(1),
+      series: vis.map(s => ({ ...s, values: sat[c][s.key] })) });
+    el("text", { x: 30, y: 13, class: "panel-title" }, d.querySelector("svg")).textContent = c;
+  });
+}
+render();
+
+table("t-summary", ["Metric", "B · own white", "W2 · white target", "D2 · offset profile"], summary);
+table("t-grey", ["Stimulus", "B ΔE", "W2 ΔE", "D2 ΔE", "B Δxy", "W2 Δxy", "D2 Δxy", "B Y", "W2 Y", "D2 Y"], steps.map((s, i) => [s + "%", grey.b.de[i], grey.w2.de[i], grey.d2.de[i], grey.b.dxy[i].toFixed(4), grey.w2.dxy[i].toFixed(4), grey.d2.dxy[i].toFixed(4), grey.b.Y[i], grey.w2.Y[i], grey.d2.Y[i]]));
+table("t-colours", ["Patch", "B ΔE", "W2 ΔE", "D2 ΔE", "B lum.", "W2 lum.", "D2 lum."], colourNames.map((c, i) => [c, colours.b[i], colours.w2[i], colours.d2[i], ...(i < 6 ? ["b", "w2", "d2"].map(k => (lumPct(k)[i] > 0 ? "+" : "") + lumPct(k)[i] + "%") : ["—", "—", "—"])]));
+table("t-sat", ["Colour · saturation", "B", "W2", "D2"], Object.keys(sat).flatMap(c => sats.map((v, i) => [`${c} ${v}%`, sat[c].b[i], sat[c].w2[i], sat[c].d2[i]])));
+</script>
+</body>
+</html>

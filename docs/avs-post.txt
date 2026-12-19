@@ -1,0 +1,70 @@
+[SIZE=5][B]AutoCal Betterer Patch: any meter, 10% windows and a white point fix for JVC AutoCal[/B][/SIZE]
+
+I've been working on a patch for JVC's AutoCal (14 v2.0 and 13 v1.20) to fix the stuff that's always bugged me about it. It's free and open source: [URL]https://github.com/pixelpusher15/JvcAutoCalBettererPatch[/URL]
+
+[B]What it does[/B]
+[LIST]
+[*][B]Any ArgyllCMS meter.[/B] Adds an ArgyllCMS button to AutoCal's sensor screen, so you can use an i1 Display Pro, Calibrite, SpyderX, i1Pro, JETI, Klein, whatever ArgyllCMS supports. Corrections for the NZ500, NZ700, NZ900, NZ7, NZ8, NZ9 and NP5 are built in (filter off and on where there's a filter). No NZ800 yet, if anyone has one send it my way.
+[*][B]10% windows.[/B] AutoCal 14 already has the window option but hides it on the NZ500 and NZ700. The patch turns it on in every mode and defaults to 10%. For AutoCal 13 it adds the same option for the NZ7/NZ8/NZ9.
+[*][B]White point fix.[/B] AutoCal misses D65 by about the same amount every time. On my NZ500 it lands around 6750K. The patch measures how far off it is once, then every run after that lands on target. You can also set a custom white.
+[*]Installs ArgyllCMS for you, backs up your AutoCal files, and has a restore button that puts them back exactly.
+[/LIST]
+
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/shot-1-patcher.png[/IMG]
+
+[B]Results on my NZ500[/B]
+
+Natural, BT.709, 6500K, gamma 2.4. All measured afterwards in HCFR over HDMI with an i1 Display Pro and the NZ500 CCSS at a 10% window, ΔE ITP.
+
+[TABLE]
+[TR][TD][/TD][TD][B]Before (Init)[/B][/TD][TD][B]AutoCal 100% window[/B][/TD][TD][B]AutoCal 10% window[/B][/TD][TD][B]10% + white fix[/B][/TD][/TR]
+[TR][TD]Greyscale ΔE avg / max[/TD][TD]7.56 / 13.10[/TD][TD]4.12 / 7.99[/TD][TD]1.22 / 2.01[/TD][TD][B]1.03[/B] / 2.25[/TD][/TR]
+[TR][TD]Colours ΔE avg / max[/TD][TD]5.00 / 9.82[/TD][TD]1.99 / 4.24[/TD][TD]0.83 / 1.73[/TD][TD][B]0.68[/B] / 2.56[/TD][/TR]
+[TR][TD]Saturations ΔE avg[/TD][TD]5.47[/TD][TD]2.88[/TD][TD]0.92[/TD][TD][B]0.71[/B][/TD][/TR]
+[TR][TD]White ΔE[/TD][TD]2.9[/TD][TD]1.2[/TD][TD]1.0[/TD][TD][B]0.2[/B][/TD][/TR]
+[TR][TD]White xy[/TD][TD]0.3192, 0.3482[/TD][TD]0.3181, 0.3344[/TD][TD]0.3093, 0.3228[/TD][TD][B]0.3118, 0.3278[/B][/TD][/TR]
+[TR][TD]Gamma (2.4 target)[/TD][TD]2.16[/TD][TD]2.53[/TD][TD]2.42[/TD][TD]2.43[/TD][/TR]
+[TR][TD]Peak white[/TD][TD]168.5 nits[/TD][TD]153.8 nits[/TD][TD]139.8 nits[/TD][TD]143.9 nits[/TD][/TR]
+[/TABLE]
+
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/chart-summary.png[/IMG]
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/chart-grey.png[/IMG]
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/chart-colours.png[/IMG]
+
+A few things that stood out:
+[LIST]
+[*]The 100% window is the big one. Full field measures differently from a 10% window on these, so AutoCal's 100% calibration looks off once you check it with a window. Gamma came out at 2.53 and the low end of the greyscale was still at ΔE 7-8.
+[*]10% fixes most of it. Greyscale drops to 1.2 and colours under 1.
+[*]The white fix gets white from ΔE 1.0 to 0.2 and gives back about 3% light, since the white gets fixed in AutoCal's own calibration instead of cutting gains after.
+[*]Blue's max went up a bit (1.7 to 2.6). Everything else improved.
+[/LIST]
+
+[B]How to use it[/B]
+[LIST=1]
+[*]Grab it from GitHub, close AutoCal, run JvcAutoCalBettererPatch.exe and click Apply Patch.
+[*]Open AutoCal and start a calibration. On Select the Sensor click ArgyllCMS.
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/shot-2-select-sensor.png[/IMG]
+[*]Pick your meter and the correction for your projector, then Connect Meter. Test Reading takes one reading if you want to check it first.
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/shot-3-meter-dialog.png[/IMG]
+[*]On Install the Sensor pick the window size (defaults to 10%) and aim the meter at it.
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/shot-4-install-sensor.png[/IMG]
+[/LIST]
+
+[B]White point fix (NZ500/NZ700 for now)[/B]
+[LIST=1]
+[*]Tick "Correct AutoCal's white point" in the meter dialog.
+[*]Run AutoCal once. A Color only run is enough and you don't need to SAVE it. When it's done it shows where the white landed. Click Save correction.
+[IMG]https://raw.githubusercontent.com/pixelpusher15/JvcAutoCalBettererPatch/main/docs/images/shot-5-white-dialog.png[/IMG]
+[*]Switch back to Gamma + Color and run it for real. That one lands on target, and so does every run after.
+[/LIST]
+
+It only changes what AutoCal sees while it calibrates. The result screen and logs always get the real readings, so you can check it yourself. Heads up, AutoCal calibrates the base tables under the Color Temp presets, so this moves the white for every Color Temp setting in that picture mode, not just a custom profile.
+
+[B]Other stuff[/B]
+[LIST]
+[*]CIE 2015 observer option for those who calibrate that way. AutoCal gets the readings as that observer sees them, same as HCFR and Calman.
+[*]The NZ7/NZ8/NZ9 window patch for AutoCal 13 hasn't been tested on a projector yet. If someone with one can try it I'd appreciate it. If the window doesn't show up just pick 100%.
+[*]I also dug into how AutoCal actually works (what it measures, what it targets, what it writes to the projector). Write-up is on GitHub if you're into that: [URL]https://github.com/pixelpusher15/JvcAutoCalBettererPatch/blob/main/docs/autocal-14-internals.md[/URL]
+[/LIST]
+
+Thanks to DV-Consulting, BlackCobbler and the others whose meter corrections are bundled. Let me know how it goes.
