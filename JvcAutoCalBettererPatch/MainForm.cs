@@ -113,7 +113,7 @@ namespace JvcAutoCalBettererPatch
             });
             headerPanel.Controls.Add(new Label
             {
-                Text = "One-time setup for 10% measurement windows (NZ500/NZ700 in AutoCal 14, NZ7/NZ8/NZ9 in AutoCal 13) and in-AutoCal ArgyllCMS",
+                Text = "10% measurement windows, ArgyllCMS meters and white point correction for JVC AutoCal 13 and 14",
                 ForeColor = Color.FromArgb(190, 206, 228),
                 Font = new Font("Segoe UI", 8.5f),
                 AutoSize = true,
@@ -235,7 +235,8 @@ namespace JvcAutoCalBettererPatch
                 Text = "How it works after patching:\n" +
                        "  • Open JVC AutoCal normally — on the Select Sensor screen you will see a new 'ArgyllCMS' button.\n" +
                        "  • Clicking 'ArgyllCMS' pops up a setup dialog for any ArgyllCMS meter (i1Display Pro, Calibrite, ColorMunki, i1Pro, etc.)\n" +
-                       "    to choose your meter, reading mode, and meter correction (JVC NZ500/NZ700/NZ900 corrections included). Settings are saved automatically.",
+                       "    to choose your meter, reading mode and meter correction (corrections for the NZ series and NP5 are included).\n" +
+                       "  • The same dialog can correct AutoCal's white point: run AutoCal once, save the correction, and later runs land on D65.",
                 AutoSize = true,
                 ForeColor = Color.DimGray,
                 Font = new Font("Segoe UI", 8.5f),

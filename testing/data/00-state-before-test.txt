@@ -1,0 +1,10 @@
+HA snapshot 2026-12-18 ~21:55 (projector on since 21:42, HDMI2 4096x2160p24, light source 557 h)
+picture_mode=natural color_profile=auto color_temperature=6500k gamma_table=gamma_2_2
+light_power=high dynamic_control=off lens_aperture=0 eco_mode=off screen=mode_0 mask=off
+hdmi_input_level=auto hdmi_color_space=auto content_type=auto color_management=off
+gain RGB=0/0/0 offset RGB=0/0/0 brightness=0 contrast=0 color=0 tint=0
+enhance=5 smoothing=0 clear_motion_drive=off graphic_mode=low
+picture_tone W/R/G/B=0/0/0/0 bright_level_white=0 dark_level_white=0 filmmaker_mode_auto=manual
+
+22:01 Imported 0000-500_Init_2026-1208-0103.cbd via AutoCal Settings > Import backup file (progress bar, no error). Menu settings unchanged by it.
+22:04 Via HA: color_profile auto -> bt709, gamma_table gamma_2_2 -> gamma_2_4 (both verified). Everything else as above.

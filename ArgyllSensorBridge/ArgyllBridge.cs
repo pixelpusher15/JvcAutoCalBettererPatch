@@ -18,6 +18,9 @@ namespace ArgyllSensorBridge
         private static bool _hasPendingReading;
         // Read without the lock by IsActive, which AutoCal's UI thread calls while a reading holds the lock.
         private static volatile ArgyllConfig _activeConfig;
+
+        /// <summary>The settings of the ArgyllCMS meter picked in this AutoCal session, or null.</summary>
+        internal static ArgyllConfig ActiveConfig => _activeConfig;
         // The connect warning last shown, so reconnecting with the same result doesn't ask again.
         private static string _lastConnectWarning;
 
@@ -393,7 +396,7 @@ namespace ArgyllSensorBridge
         }
 
         /// <summary>A field of AutoCal's AppControl (Program.mainCtrl), or null if there is no such field.</summary>
-        private static object ReadAutoCalField(string name)
+        internal static object ReadAutoCalField(string name)
         {
             var flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
@@ -536,6 +539,9 @@ namespace ArgyllSensorBridge
                 x = _lastReading.X;
                 y = _lastReading.Y;
                 z = _lastReading.Z;
+                // During a calibration AutoCal may get these through the white correction (gamma and colour stages
+                // only); its log sweeps, and everything outside a calibration, get the real readings.
+                WhiteTarget.OnReading(ref x, ref y, ref z);
                 return 0;
             }
         }

@@ -1,0 +1,37 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#ffffff;font:15px/1.4 "Segoe UI",system-ui,sans-serif;color:#191919}
+.wrap{width:1160px;padding:24px 20px 18px}
+h1{font-size:21px;font-weight:600;margin:0 0 4px}
+.sub{color:#666;font-size:13.5px;margin:0 0 12px}
+.legend{display:flex;gap:22px;font-size:14px;color:#444;margin:0 0 10px;flex-wrap:wrap}
+.legend i{display:inline-block;width:13px;height:13px;border-radius:3px;margin-right:7px;vertical-align:-1px}
+svg text{font-family:"Segoe UI",system-ui,sans-serif}
+.tick{fill:#666;font-size:12.5px}.lab{fill:#191919;font-size:12.5px}.ax{fill:#666;font-size:12.5px}
+</style></head><body><div class="wrap" id="root"></div><script>
+const D={"S": [["base", "Before: factory Init state", "#257de0"], ["a", "AutoCal, 100% window", "#f47230"], ["b", "AutoCal, 10% window", "#00b894"], ["w2", "10% window + white correction", "#f2a600"]], "steps": [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], "grey": {"base": [7.4, 12.9, 13.1, 12.0, 9.5, 7.1, 5.0, 3.4, 2.4, 2.9], "a": [6.6, 8.0, 7.7, 6.9, 4.5, 2.7, 1.5, 1.1, 1.0, 1.2], "b": [2.0, 2.0, 1.5, 0.9, 1.5, 0.8, 1.0, 0.7, 0.8, 1.0], "w2": [2.0, 2.3, 1.7, 0.8, 1.2, 1.2, 0.1, 0.2, 0.5, 0.2]}, "cols": ["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow", "White"], "col": {"base": [6.3, 4.1, 9.8, 3.0, 4.9, 4.0, 2.9], "a": [2.0, 1.6, 4.2, 0.9, 2.0, 2.0, 1.2], "b": [0.3, 0.3, 1.7, 1.0, 0.9, 0.6, 1.0], "w2": [0.3, 0.6, 2.6, 0.2, 0.6, 0.3, 0.2]}, "summary": {"Greyscale ΔE (avg)": {"base": 7.56, "a": 4.12, "b": 1.22, "w2": 1.03}, "Colours ΔE (avg)": {"base": 5.0, "a": 1.99, "b": 0.83, "w2": 0.68}, "Saturation sweeps ΔE (avg)": {"base": 5.47, "a": 2.88, "b": 0.92, "w2": 0.71}, "White ΔE": {"base": 2.9, "a": 1.2, "b": 1.0, "w2": 0.2}}};const which=location.hash.slice(1)||"summary";
+const NS="http://www.w3.org/2000/svg";function el(t,a,p){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);p&&p.appendChild(e);return e}
+const root=document.getElementById("root");
+const note="JVC DLA-NZ500, Natural / BT.709 / 6500K / gamma 2.4. Every result measured afterwards in HCFR 4.3 over HDMI: i1 Display Pro + NZ500 CCSS, CIE 1931, 10% window, ΔE ITP (lower is better).";
+function head(title){root.insertAdjacentHTML("beforeend",`<h1>${title}</h1><p class="sub">${note}</p><div class="legend">${D.S.map(s=>`<span><i style="background:${s[2]}"></i>${s[1]}</span>`).join("")}</div>`)}
+function bars(groups,vals,yMax,step,h,fmt){const w=1160,pad={l:46,r:10,t:16,b:40};const svg=el("svg",{width:w,height:h},root);const pw=w-pad.l-pad.r,ph=h-pad.t-pad.b;const y=v=>pad.t+ph-v/yMax*ph;
+ for(let v=0;v<=yMax+1e-9;v+=step){el("line",{x1:pad.l,x2:pad.l+pw,y1:y(v),y2:y(v),stroke:v?"#e7e7e7":"#c2c2c2"},svg);el("text",{x:pad.l-8,y:y(v)+4,"text-anchor":"end",class:"tick"},svg).textContent=+v.toFixed(1)}
+ const gw=pw/groups.length,n=D.S.length,bw=Math.min(40,(gw-40)/n);
+ groups.forEach((g,gi)=>{const gx=pad.l+gi*gw+(gw-(bw*n+(n-1)*4))/2;D.S.forEach((s,si)=>{const v=vals[gi][si],bx=gx+si*(bw+4),top=y(v),base=y(0),r=Math.min(4,(base-top)/2);
+  el("path",{d:`M${bx},${base}V${top+r}Q${bx},${top} ${bx+r},${top}H${bx+bw-r}Q${bx+bw},${top} ${bx+bw},${top+r}V${base}Z`,fill:s[2]},svg);
+  el("text",{x:bx+bw/2,y:top-6,"text-anchor":"middle",class:"lab"},svg).textContent=fmt(v)});
+  el("text",{x:pad.l+gi*gw+gw/2,y:pad.t+ph+24,"text-anchor":"middle",class:"ax"},svg).textContent=g});}
+if(which=="summary"){head("JVC AutoCal Betterer Patch: before vs after");
+ const groups=Object.keys(D.summary);bars(groups,groups.map(g=>D.S.map(s=>D.summary[g][s[0]])),8,2,430,v=>v.toFixed(2).replace(/0$/,""));}
+if(which=="colours"){head("100% primaries, secondaries and white: ΔE ITP");
+ bars(D.cols,D.cols.map((c,i)=>D.S.map(s=>D.col[s[0]][i])),10,2,430,v=>v.toFixed(1));}
+if(which=="grey"){head("Greyscale ΔE ITP by step");
+ const w=1160,h=440,pad={l:46,r:150,t:12,b:40};const svg=el("svg",{width:w,height:h},root);const pw=w-pad.l-pad.r,ph=h-pad.t-pad.b,yMax=14;
+ const x=v=>pad.l+(v-10)/90*pw,y=v=>pad.t+ph-v/yMax*ph;
+ for(let v=0;v<=yMax;v+=2){el("line",{x1:pad.l,x2:pad.l+pw,y1:y(v),y2:y(v),stroke:v?"#e7e7e7":"#c2c2c2"},svg);el("text",{x:pad.l-8,y:y(v)+4,"text-anchor":"end",class:"tick"},svg).textContent=v}
+ D.steps.forEach(s=>el("text",{x:x(s),y:pad.t+ph+22,"text-anchor":"middle",class:"tick"},svg).textContent=s+"%");
+ el("text",{x:pad.l+pw/2,y:h-2,"text-anchor":"middle",class:"ax"},svg).textContent="Stimulus";
+ const ends=[];D.S.forEach(s=>{const pts=D.grey[s[0]].map((v,i)=>[x(D.steps[i]),y(v)]);el("path",{d:"M"+pts.map(p=>p.join(",")).join("L"),fill:"none",stroke:s[2],"stroke-width":2.5,"stroke-linejoin":"round"},svg);
+  pts.forEach(p=>el("circle",{cx:p[0],cy:p[1],r:4,fill:s[2],stroke:"#fff","stroke-width":1.5},svg));ends.push({y:pts[pts.length-1][1],s,v:D.grey[s[0]][9]})});
+ ends.sort((a,b)=>a.y-b.y);for(let i=1;i<ends.length;i++)if(ends[i].y-ends[i-1].y<17)ends[i].y=ends[i-1].y+17;
+ ends.forEach(e=>el("text",{x:pad.l+pw+10,y:e.y+4,class:"lab"},svg).textContent=e.s[1].replace("Before: factory Init state","Before (Init)").replace("10% window + white correction","10% + white corr."))}
+</script></body></html>

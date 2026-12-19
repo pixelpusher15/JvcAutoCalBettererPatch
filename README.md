@@ -1,63 +1,90 @@
 # JVC AutoCal Betterer Patch
 
-One-time patcher for **JVC Projector Calibration Software 14 v2.0** and **13 v1.20** that:
-1. Adds **10% test-pattern calibration windows**:
-   - **AutoCal 14 v2.0:** unlocks the 10%–50% windows on the **DLA-NZ500 & DLA-NZ700**, across all calibration modes (Gamma, Color, Gamma+Color, Log), defaulting to **10%**.
-   - **AutoCal 13 v1.20:** adds AutoCal 14's window choice (**10%**, 25%, 100%) for the **DLA-NZ7, NZ8 & NZ9** (RS2100/RS3100/RS4100). See [AutoCal 13](#autocal-13-v120-nz7--nz8--nz9).
-2. Adds a dedicated **`ArgyllCMS`** button on AutoCal's **Select Sensor** screen. Clicking it opens a meter setup dialog right inside AutoCal for **any ArgyllCMS-supported meter** (`i1Display Pro`, `Calibrite Display Plus HL`, `ColorMunki`, `i1Pro2/3`, `SpyderX/X2`, JETI, Klein, etc.) — auto-detecting connected meters and letting you pick the reading mode (defaults to **Projector**), a meter correction from a list (**JVC DLA-NZ500 / NZ700 / NZ900** `.ccss` corrections are bundled), CIE observer and high-res mode. **Test Reading** puts 100% white on the projector, takes one reading and removes the pattern again.
-3. Installs **ArgyllCMS automatically** (copies a bundled `ArgyllCMS\` folder next to `JvcAutoCalBettererPatch.exe` if present, or downloads ArgyllCMS 3.5.0, the release it was tested with, from `argyllcms.com` over HTTPS and checks its SHA-256 before installing it; only if argyllcms.com no longer has 3.5.0 at all (other download errors just fail), it takes the latest release from the same site without a checksum — no manual ArgyllCMS install required).
+A patcher for JVC's AutoCal (Projector Calibration Software 14 v2.0 and 13 v1.20) that makes it a lot more useful:
 
-## How to Use
+- **Use pretty much any meter.** Adds an ArgyllCMS button to AutoCal's sensor screen, so you can calibrate with an i1 Display Pro, Calibrite, SpyderX, i1Pro, JETI, Klein or anything else ArgyllCMS supports. Meter corrections for the NZ series and NP5 are built in.
+- **10% windows.** Unlocks AutoCal's 10% measurement window on the NZ500 and NZ700, and adds one to AutoCal 13 for the NZ7, NZ8 and NZ9. Full field measures differently from a 10% window on these projectors, so this makes a real difference.
+- **White point correction.** AutoCal misses D65 by about the same amount every time (around 6750K on my NZ500). The patch measures the miss once and corrects for it on every run after that. You can also pick a custom white.
 
-1. Run `JvcAutoCalBettererPatch.exe`.
-2. Pick your AutoCal from the list (the patcher finds the AutoCal versions installed under Program Files and marks the ones it can't patch; 14 v2.0 is picked first, then 13 v1.20, or click **Browse** for another folder) and confirm the checkboxes, then click **Apply Patch** (automatic `.orig` backups are created before modifying anything).
-3. Launch JVC AutoCal normally:
-   - On the **Select Sensor** screen, click the new **`ArgyllCMS`** button.
-   - In the **ArgyllCMS Meter Settings** dialog that pops up, pick your detected meter, reading mode, and the correction for your projector (or **Load CCSS...** to load a different `.ccss`/`.ccmx`; **Open CCSS folder** opens `%LocalAppData%\JvcAutoCalBettererPatch\Corrections`, where the corrections are stored, and any file you copy there shows up in the list) — then click **Connect Meter** (your choices are automatically saved in `%LocalAppData%\JvcAutoCalBettererPatch\argyll_config.json` for next time).
-   - On the **Sensor Placement** screen, choose your preferred window size (defaults to **10%**).
-4. Click **Restore Original AutoCal** in the patcher at any time to restore the original JVC binaries byte-for-byte. The files the patch added (`ArgyllSensorBridge.dll`, `AutoCalWindowMask.dll`, the `ArgyllCMS\` folder and the `.orig` backups) stay in the AutoCal folder; JVC's AutoCal doesn't load them, and you can delete them by hand.
+Your original AutoCal files are backed up and **Restore Original AutoCal** puts them back byte for byte.
 
-## Sharing / Distribution
+![Patcher](docs/images/shot-1-patcher.png)
 
-Keep these four files together in the same folder (or zip):
-- `JvcAutoCalBettererPatch.exe`
-- `ArgyllSensorBridge.dll`
-- `AutoCalWindowMask.dll`
-- `dnlib.dll`
+## Results on my NZ500
 
-(Optionally include an `ArgyllCMS\` subfolder containing `spotread.exe` for offline use; otherwise the patcher downloads ArgyllCMS automatically from `argyllcms.com`.)
+Natural, BT.709, 6500K, gamma 2.4. Everything measured afterwards in HCFR over HDMI with an i1 Display Pro and the NZ500 CCSS at a 10% window. ΔE ITP, lower is better.
 
-## Notes on Meter Drivers (Windows)
+| | Before (factory Init) | AutoCal, 100% window | AutoCal, 10% window | 10% window + white correction |
+|---|---|---|---|---|
+| Greyscale ΔE avg / max | 7.56 / 13.10 | 4.12 / 7.99 | 1.22 / 2.01 | **1.03** / 2.25 |
+| Colours ΔE avg / max | 5.00 / 9.82 | 1.99 / 4.24 | 0.83 / 1.73 | **0.68** / 2.56 |
+| Saturation sweeps ΔE avg | 5.47 | 2.88 | 0.92 | **0.71** |
+| White ΔE | 2.9 | 1.2 | 1.0 | **0.2** |
+| White xy | 0.3192, 0.3482 | 0.3181, 0.3344 | 0.3093, 0.3228 | **0.3118, 0.3278** |
+| Gamma (target 2.4) | 2.16 | 2.53 | 2.42 | 2.43 |
+| Peak white | 168.5 cd/m² | 153.8 cd/m² | 139.8 cd/m² | 143.9 cd/m² |
 
-- **HID colorimeters** (`i1Display Pro`, `ColorMunki Display`, `Calibrite Display Plus HL`, `SpyderX`, `SpyderX2`): Plug-and-play on Windows — no driver installation required.
-- **Spectrometers** (`i1Pro2`, `i1Pro3`, `ColorMunki Photo`): Require the ArgyllCMS USB driver (extracted into `<AutoCalDir>\ArgyllCMS\usb\`).
-- **JETI** (`specbos 1201/1211`, `spectraval 1501/1511`) and **Klein** (`K10`, `K10-A`): Connect as a COM port through the FTDI serial (VCP) driver, not the ArgyllCMS USB driver.
+![Summary](docs/images/chart-summary.png)
+![Greyscale](docs/images/chart-grey.png)
 
-## Notes on Meter Types
+The white correction also gave back about 3% light compared with the uncorrected 10% run, since it fixes the white in AutoCal's own calibration instead of trimming gains afterwards.
 
-- **Spectrometers** (JETI, i1Pro, ColorMunki Photo) measure the spectrum directly, so the dialog turns off the correction and display type for them.
-- **Klein** meters take `.ccmx` correction matrices, not `.ccss`, so only `.ccmx` files are offered (none are bundled).
-- If spotread refuses an option for your meter (no projector/telephoto mode, a correction or display type it can't use), the bridge restarts it without that option and tells you. **Test Reading** also updates the dialog to match, and **Connect Meter** lists any change that affects the readings (a dropped correction or display type, a CIE 2015 observer the meter can't use) and lets you cancel before calibrating. Projector mode falls back to Display mode, which gives the same absolute readings.
-- AutoCal 14's own **Reference Meter Emulating** correction is also applied to ArgyllCMS readings, on top of any `.ccss`/`.ccmx` picked here; **Connect Meter** reminds you when it is on.
-- A spectrometer (JETI, i1Pro) gets up to 90 s per reading, since near-black patches need long integration; other meters get 30 s.
-- spotread is closed with AutoCal, even if AutoCal crashes or is force-quit, so the meter is free for the next connect.
-- **CIE observer:** **CIE 1931 2°** (the default) is the standard and matches other people's meters and calibrations. **CIE 2015 2°** and **CIE 2015 10°** are for narrow-band light such as a laser projector's, which fools the 1931 observer, mostly in white and blue. The meter then reads with the chosen newer CIE 2015 observer (10° is the large-field version), and AutoCal gets the readings unconverted, the way Calman and HCFR use them: its targets (D65 at x 0.3127, y 0.3290, and BT.709) are reached as that observer measures them, so HCFR or Calman set to the same observer show the result on target with their standard targets. For a different white, enter it in **Create Profile** in that observer's numbers. No standard or display maker publishes a white for the 2015 observers: CIE 015:2018 gives D65 only for the 1931 and 1964 observers, and SMPTE RP 2080-2's white offset (x 0.3067, y 0.318) is a correction for CIE 1931 meters on LED displays, so don't use it with a 2015 observer. On the **Calibration Results** screen the colour temperature is worked out against the chosen observer's Planckian locus (AutoCal's own table is for 1931 and would read about 50 K low with 2015 10°). The 2015 observers are only used with a recognised spectrometer, or a `.ccss` correction the meter accepts (a `.ccmx` correction is a fixed 1931 matrix, and meters such as the SpyderX can't take a `.ccss`); otherwise readings stay CIE 1931 and the dialog says so. Older ArgyllCMS (before 3.4) is given the observers' older names, `2012_2` and `2012_10`. Pick the observer in the list: a `-Q` in **Extra spotread args** is ignored.
-- Meters with a **white calibration tile** (i1Pro, ColorMunki): after the tile calibration, a second prompt asks you to put the meter back in its measuring position before the next reading. This happens at startup and whenever the meter asks to recalibrate mid-run.
+## Install
 
-## AutoCal 13 v1.20 (NZ7 / NZ8 / NZ9)
+1. Download the files and keep them in one folder: `JvcAutoCalBettererPatch.exe`, `ArgyllSensorBridge.dll`, `AutoCalWindowMask.dll`, `dnlib.dll`.
+2. Close AutoCal, run `JvcAutoCalBettererPatch.exe`, pick your AutoCal and click **Apply Patch**. It asks for admin rights because AutoCal lives in Program Files.
+3. The patcher grabs ArgyllCMS 3.5.0 from argyllcms.com and checks it. If you put an `ArgyllCMS\` folder next to the patcher it uses that instead.
 
-AutoCal 13 has no window option at all. AutoCal 14 added one, built on a window mask in the projector's LEO3 video chip: AutoCal writes the window's corners to DD registers 304–311 through the same `setDDRegister_leo3` command AutoCal 13 already has. These registers were found independently by an NZ7 owner, and NZ7-series owners already use them for windowed measurements.
+HID meters (i1 Display Pro, Calibrite, SpyderX) need no drivers. i1Pro / ColorMunki use the ArgyllCMS USB driver in `<AutoCal folder>\ArgyllCMS\usb`. JETI and Klein connect through the FTDI serial driver.
 
-What the patch adds to AutoCal 13:
-- **Install the Sensor screen:** AutoCal 14's window-size box (100% / 25% / **10%**, default 10%), in the same place. The window appears on the projector straight away so you can aim the meter at it.
-- **Calibration:** the chosen window is turned on around each measurement loop (pre-calibration log, gamma, colour, post-calibration log), exactly where AutoCal 14 does it, and turned off after each loop and whenever the calibration screen closes. The register values are AutoCal 14 v2.0's, unchanged.
-- Only the NZ7, NZ8 and NZ9 get the window (AutoCal 13's laser LEO3 models). Other projectors are unaffected.
-- The window code lives in `AutoCalWindowMask.dll`, which targets .NET 3.5 like AutoCal 13 itself.
+## Using it
 
-**ArgyllCMS on AutoCal 13:** AutoCal 13 runs on .NET 3.5, and the ArgyllCMS bridge needs .NET 4. With ArgyllCMS enabled, the patcher rewrites `Projector Calibration Software 13.exe.config` so AutoCal 13 starts on .NET 4 (JVC's original config is put back by **Restore Original AutoCal** or by patching again with ArgyllCMS unticked; a config you edited by hand is never overwritten). With only the window patch, AutoCal 13 keeps running on .NET 3.5 as JVC shipped it.
+1. Open AutoCal like normal and start a calibration. On **Select the Sensor**, click **ArgyllCMS**.
 
-**Not yet tested on a projector.** The patch has been checked on a copy of AutoCal 13 v1.20 (decompiled output compared with AutoCal 14's, helper tested against a stand-in for AutoCal, both screens rendered, and patched AutoCal 13 started on .NET 3.5 and .NET 4), but no NZ7/NZ8/NZ9 has run it yet. If the window does not appear, pick **100%** on the Install the Sensor screen to calibrate full-screen as before, and please report it.
+   ![Select the Sensor](docs/images/shot-2-select-sensor.png)
 
-## License
+2. Pick your meter and the correction for your projector, then **Connect Meter**. Settings are saved for next time. **Test Reading** puts white up and takes one reading if you want to check things first.
 
-MIT, see [LICENSE](LICENSE). The bundled JVC DLA-NZ500 / NZ700 / NZ900 `.ccss` corrections in `ArgyllSensorBridge/Corrections` were made by DV-Consulting and are not covered by this license.
+   ![Meter dialog](docs/images/shot-3-meter-dialog.png)
+
+3. On **Install the Sensor**, pick the window size. It defaults to 10%.
+
+   ![Install the Sensor](docs/images/shot-4-install-sensor.png)
+
+### White point correction
+
+Tick **Correct AutoCal's white point** in the meter dialog (NZ500 and NZ700 in AutoCal 14).
+
+1. Run AutoCal once. A **Color** only calibration is enough and you don't need to SAVE it. When it finishes it shows where AutoCal's white landed. Click **Save correction**.
+
+   ![White point dialog](docs/images/shot-5-white-dialog.png)
+
+2. Switch back to **Gamma + Color** and calibrate again. That run lands on the target, and so does every run after it.
+
+The correction only changes what AutoCal sees while it calibrates. Its result screen and logs always show the real readings, so you can check it. It changes AutoCal's base calibration, so it moves the white for every Color Temp setting in that picture mode, not just a custom profile. Corrections are saved per projector, meter, correction file and observer. **Measure again** re-measures it (worth doing after a lot of laser hours), **Reset...** deletes it.
+
+Want a different white? Pick **Custom** and enter the x, y.
+
+### Other options
+
+- **Observer:** CIE 1931 2° is the standard. The CIE 2015 observers are there if you calibrate that way. AutoCal then gets the readings as that observer sees them, same as HCFR and Calman do. They need a spectro or a `.ccss` correction.
+- **Show more options** has luminance scale, high-res spectral, skip meter self-calibration, fixed integration time, the debug log and extra spotread arguments. Most people won't need any of it.
+- AutoCal's own **Reference Meter Emulating** correction gets applied on top of the ArgyllCMS readings too. **Connect Meter** reminds you if it's on.
+
+## Bundled meter corrections
+
+NZ500, NZ700 (filter off/on), NZ900 (filter off/on), NZ7, NZ8 (filter off/on), NZ9 high laser (filter off/on) and NP5. No NZ800 yet. Drop your own `.ccss` / `.ccmx` in the folder that **Open CCSS folder** opens and it shows up in the list.
+
+## AutoCal 13 (NZ7 / NZ8 / NZ9)
+
+AutoCal 13 never had a window option. The patch adds AutoCal 14's (100% / 25% / 10%) using the same projector registers AutoCal 14 uses. AutoCal 13 runs on .NET 3.5 and the meter bridge needs .NET 4, so with ArgyllCMS turned on the patcher switches AutoCal 13 to .NET 4 (Restore puts it back). The white point correction isn't available in AutoCal 13 yet.
+
+**This hasn't been tested on an NZ7/8/9 yet.** If the window doesn't show up, pick 100% and let me know.
+
+## How AutoCal works
+
+Everything I figured out about how AutoCal calibrates (what it measures, what it targets, what it uploads and where it falls short) is written up in [docs/autocal-14-internals.md](docs/autocal-14-internals.md).
+
+## Credits and license
+
+MIT, see [LICENSE](LICENSE). The bundled meter corrections aren't covered by it: NZ500/NZ700/NZ900 filter on by DV-Consulting, NZ9 by BlackCobbler, NZ7/NZ8/NP5 measured with a JETI spectraval by another owner, and the NZ900 filter off converted from the ColorChecker i1D3 spectral data.
