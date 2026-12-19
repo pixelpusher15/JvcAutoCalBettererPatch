@@ -108,6 +108,22 @@ namespace ArgyllSensorBridge
         /// <summary>Write diagnostic logs to %LocalAppData%\JvcAutoCalBettererPatch\argyll_bridge.log</summary>
         public bool EnableLog { get; set; } = true;
 
+        /// <summary>
+        /// Corrects the white AutoCal calibrates to (see <see cref="WhiteTarget"/>): a run with no saved correction
+        /// for this meter measures where AutoCal's white lands; later runs aim AutoCal at <see cref="WhiteTargetX"/>,
+        /// <see cref="WhiteTargetY"/>.
+        /// </summary>
+        public bool WhiteTargetEnabled { get; set; } = false;
+
+        /// <summary>The white to land on, CIE x (default D65).</summary>
+        public double WhiteTargetX { get; set; } = WhiteCorrection.D65X;
+
+        /// <summary>The white to land on, CIE y (default D65).</summary>
+        public double WhiteTargetY { get; set; } = WhiteCorrection.D65Y;
+
+        /// <summary>The next calibration runs without the saved correction and measures a new one.</summary>
+        public bool WhiteTargetRemeasure { get; set; } = false;
+
         /// <summary>Format version of the saved settings; 0 = saved before versioning existed.</summary>
         public int SettingsVersion { get; set; }
 

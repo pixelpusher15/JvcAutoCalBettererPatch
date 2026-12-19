@@ -64,6 +64,23 @@ namespace ArgyllSensorBridge
         private TextBox _txtExtraArgs;
         private Label _lblStatus;
 
+        private CheckBox _chkWhite;
+        private ComboBox _cmbWhiteTarget;
+        private NumericUpDown _numWhiteX;
+        private NumericUpDown _numWhiteY;
+        private Label _lblWhiteStatus;
+        private Label _lblWhiteAbout;
+        private Button _btnWhiteRemeasure;
+        private bool _whiteRemeasure;
+        private Button _btnWhiteReset;
+        private GroupBox _moreBox;
+        private FlowLayoutPanel _whiteActions;
+        private Label _whiteActionsSpacer;
+        private Label _lblWhiteX;
+        private Label _lblWhiteY;
+        private LinkLabel _lnkMore;
+        private bool _suppressWhiteEvents;
+
         private Button _btnTest;
         private Button _btnOk;
         private Button _btnCancel;
@@ -172,7 +189,7 @@ namespace ArgyllSensorBridge
             _cmbPort = NewCombo();
             _btnRefreshMeters = NewSideButton("Refresh");
             _btnRefreshMeters.Click += (s, e) => RefreshMetersAsync();
-            _cmbPort.SelectedIndexChanged += (s, e) => ApplyMeterKind();
+            _cmbPort.SelectedIndexChanged += (s, e) => { ApplyMeterKind(); RefreshWhiteStatus(); };
             AddRow(meterGrid, "Meter", _cmbPort, _btnRefreshMeters);
 
             _cmbMode = NewCombo();
@@ -200,6 +217,7 @@ namespace ArgyllSensorBridge
                     _userCorrection = GetComboValue(_cmbCorrection, "");
                 UpdateDisplayTypeEnabled();
                 UpdateObserverNote();
+                RefreshWhiteStatus();
             };
             _btnBrowseCorrection = NewSideButton("Load CCSS...");
             new ToolTip().SetToolTip(_btnBrowseCorrection, "Load a different .ccss (or .ccmx) correction file from your PC.");
@@ -239,8 +257,7 @@ namespace ArgyllSensorBridge
             corrGrid.Controls.Add(openFolder);
             root.Controls.Add(corr);
 
-            // Advanced
-            var adv = NewSection("Advanced", out var advGrid);
+            // Observer: part of how the meter reads, so it sits with the correction.
             _cmbObserver = NewCombo();
             _cmbObserver.Items.AddRange(new object[]
             {
@@ -260,8 +277,9 @@ namespace ArgyllSensorBridge
             {
                 if (!_loadingConfig) _replacedObserverNote = null;
                 UpdateObserverNote();
+                RefreshWhiteStatus();
             };
-            AddRow(advGrid, "Observer", _cmbObserver);
+            AddRow(corrGrid, "Observer", _cmbObserver);
             _lblObserverNote = new Label
             {
                 AutoSize = true,
@@ -271,8 +289,24 @@ namespace ArgyllSensorBridge
                 Font = new Font("Segoe UI", 8f),
                 Margin = new Padding(3, 0, 3, 4)
             };
-            advGrid.Controls.Add(_lblObserverNote);
-            advGrid.SetColumnSpan(_lblObserverNote, 3);
+            corrGrid.Controls.Add(_lblObserverNote);
+            corrGrid.SetColumnSpan(_lblObserverNote, 3);
+
+            root.Controls.Add(BuildWhiteTargetSection());
+
+            // More options: rarely needed, hidden until asked for (or until one of them isn't at its default).
+            _lnkMore = new LinkLabel
+            {
+                Text = "Show more options",
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(2, 0, 2, 8)
+            };
+            _lnkMore.LinkClicked += (s, e) => SetMoreOptionsVisible(!_moreBox.Visible);
+            root.Controls.Add(_lnkMore);
+
+            _moreBox = NewSection("More options", out var advGrid);
+            _moreBox.Visible = false;
 
             _numYScale = new NumericUpDown
             {
@@ -298,7 +332,7 @@ namespace ArgyllSensorBridge
             _txtExtraArgs = new TextBox { Dock = DockStyle.Fill, MinimumSize = new Size(FieldWidth, 0), Margin = new Padding(3, 3, 3, 3) };
             _txtExtraArgs.TextChanged += (s, e) => UpdateObserverNote();
             AddRow(advGrid, "Extra spotread args", _txtExtraArgs);
-            root.Controls.Add(adv);
+            root.Controls.Add(_moreBox);
 
             // Status
             _lblStatus = new Label
@@ -412,6 +446,7 @@ namespace ArgyllSensorBridge
             try { LoadFromConfigCore(cfg); }
             finally { _loadingConfig = false; }
             UpdateObserverNote();
+            RefreshWhiteStatus();
         }
 
         private void LoadFromConfigCore(ArgyllConfig cfg)
@@ -443,6 +478,32 @@ namespace ArgyllSensorBridge
             _txtExtraArgs.Text = cfg.ExtraArgs ?? "";
             if (cfg.YScale >= 0.01 && cfg.YScale <= 1000)
                 _numYScale.Value = (decimal)cfg.YScale;
+
+            _suppressWhiteEvents = true;
+            try
+            {
+                _chkWhite.Checked = cfg.WhiteTargetEnabled;
+                _whiteRemeasure = cfg.WhiteTargetRemeasure;
+                bool d65 = !string.IsNullOrEmpty(WhiteTarget.TargetName(cfg.WhiteTargetX, cfg.WhiteTargetY));
+                _numWhiteX.Value = ClampWhite(d65 ? WhiteCorrection.D65X : cfg.WhiteTargetX);
+                _numWhiteY.Value = ClampWhite(d65 ? WhiteCorrection.D65Y : cfg.WhiteTargetY);
+                _cmbWhiteTarget.SelectedIndex = d65 ? 0 : 1;
+            }
+            finally
+            {
+                _suppressWhiteEvents = false;
+            }
+
+            // Show the hidden options when one of them was changed, so nothing set there goes unseen.
+            SetMoreOptionsVisible(cfg.HighRes || cfg.DisableAutoCal || cfg.NonAdaptive || !cfg.EnableLog ||
+                                  !string.IsNullOrWhiteSpace(cfg.ExtraArgs) || Math.Abs(cfg.YScale - 1.0) > 1e-9);
+        }
+
+        private void SetMoreOptionsVisible(bool visible)
+        {
+            if (_moreBox == null) return;
+            _moreBox.Visible = visible;
+            _lnkMore.Text = visible ? "Hide more options" : "Show more options";
         }
 
         private string CurrentMeterName() =>
@@ -551,8 +612,219 @@ namespace ArgyllSensorBridge
                 ExtraArgs = _txtExtraArgs.Text.Trim(),
                 YScale = (double)_numYScale.Value,
                 TimeoutMs = _initialConfig.TimeoutMs > 0 ? _initialConfig.TimeoutMs : 30000,
-                EnableLog = _chkEnableLog.Checked
+                EnableLog = _chkEnableLog.Checked,
+                WhiteTargetEnabled = _chkWhite.Checked,
+                WhiteTargetX = (double)_numWhiteX.Value,
+                WhiteTargetY = (double)_numWhiteY.Value,
+                WhiteTargetRemeasure = _whiteRemeasure
             };
+        }
+
+        // ---------- White target ----------
+
+        private GroupBox BuildWhiteTargetSection()
+        {
+            var box = NewSection("White point", out var grid);
+
+            _lblWhiteAbout = new Label
+            {
+                Text = "AutoCal doesn't always hit its white point, and it misses by about the same amount every time. " +
+                       "Turn this on and run AutoCal once (a Color-only calibration is enough), then click Save correction " +
+                       "when it finishes. Every calibration after that is adjusted so it lands on the target.\n\n" +
+                       "To aim for a different white, pick Custom and enter its x and y. Either way this moves the white " +
+                       "for every Color Temp setting in the calibrated picture mode, not just a custom profile.",
+                AutoSize = true,
+                MaximumSize = new Size(LabelWidth + FieldWidth + SideWidth, 0),
+                ForeColor = Color.DimGray,
+                Margin = new Padding(3, 2, 3, 6)
+            };
+            grid.Controls.Add(_lblWhiteAbout);
+            grid.SetColumnSpan(_lblWhiteAbout, 3);
+
+            _chkWhite = NewCheck("Correct AutoCal's white point");
+            _chkWhite.CheckedChanged += (s, e) => RefreshWhiteStatus();
+            AddRow(grid, "Correction", _chkWhite);
+            AddRow(grid, "Target", BuildWhiteTargetPicker());
+
+            _lblWhiteStatus = new Label
+            {
+                AutoSize = true,
+                MaximumSize = new Size(LabelWidth + FieldWidth + SideWidth, 0),
+                ForeColor = Color.FromArgb(70, 70, 70),
+                Margin = new Padding(3, 2, 3, 6)
+            };
+            grid.Controls.Add(_lblWhiteStatus);
+            grid.SetColumnSpan(_lblWhiteStatus, 3);
+
+            _btnWhiteRemeasure = new Button { AutoSize = true, Margin = new Padding(0, 0, 8, 0) };
+            new ToolTip().SetToolTip(_btnWhiteRemeasure,
+                "Measure the miss again on the next calibration, e.g. after many laser hours or a lens or firmware change.");
+            _btnWhiteRemeasure.Click += (s, e) => { _whiteRemeasure = !_whiteRemeasure; RefreshWhiteStatus(); };
+            _btnWhiteReset = new Button { Text = "Reset...", AutoSize = true, Margin = new Padding(0) };
+            new ToolTip().SetToolTip(_btnWhiteReset, "Deletes the saved correction.");
+            _btnWhiteReset.Click += (s, e) => ResetWhiteCorrection();
+            _whiteActions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            _whiteActions.Controls.Add(_btnWhiteRemeasure);
+            _whiteActions.Controls.Add(_btnWhiteReset);
+            _whiteActionsSpacer = new Label { AutoSize = true, Margin = new Padding(0) };
+            grid.Controls.Add(_whiteActionsSpacer);
+            grid.Controls.Add(_whiteActions);
+            grid.SetColumnSpan(_whiteActions, 2);
+            return box;
+        }
+
+        /// <summary>The target white (D65 or custom x, y), shown under More options.</summary>
+        private Control BuildWhiteTargetPicker()
+        {
+            _cmbWhiteTarget = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 190,
+                Margin = new Padding(0, 3, 10, 3)
+            };
+            _cmbWhiteTarget.Items.AddRange(new object[] { "D65 (x 0.3127, y 0.3290)", "Custom x, y" });
+            _numWhiteX = NewWhiteNumber();
+            _numWhiteY = NewWhiteNumber();
+            _cmbWhiteTarget.SelectedIndexChanged += (s, e) =>
+            {
+                if (_cmbWhiteTarget.SelectedIndex == 0)
+                {
+                    _suppressWhiteEvents = true;
+                    try
+                    {
+                        _numWhiteX.Value = (decimal)WhiteCorrection.D65X;
+                        _numWhiteY.Value = (decimal)WhiteCorrection.D65Y;
+                    }
+                    finally { _suppressWhiteEvents = false; }
+                }
+                RefreshWhiteStatus();
+            };
+            _numWhiteX.ValueChanged += (s, e) => RefreshWhiteStatus();
+            _numWhiteY.ValueChanged += (s, e) => RefreshWhiteStatus();
+            new ToolTip().SetToolTip(_cmbWhiteTarget, "The white AutoCal should land on. D65 is the standard for SDR and HDR video.");
+            var target = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            _lblWhiteX = new Label { Text = "x", AutoSize = true, Margin = new Padding(0, 6, 3, 0) };
+            _lblWhiteY = new Label { Text = "y", AutoSize = true, Margin = new Padding(8, 6, 3, 0) };
+            target.Controls.Add(_cmbWhiteTarget);
+            target.Controls.Add(_lblWhiteX);
+            target.Controls.Add(_numWhiteX);
+            target.Controls.Add(_lblWhiteY);
+            target.Controls.Add(_numWhiteY);
+            return target;
+        }
+
+        private static NumericUpDown NewWhiteNumber() => new NumericUpDown
+        {
+            DecimalPlaces = 4,
+            Minimum = 0.2000M,
+            Maximum = 0.5000M,
+            Increment = 0.0005M,
+            Width = 72,
+            Margin = new Padding(0, 3, 0, 3)
+        };
+
+        private static decimal ClampWhite(double v)
+        {
+            var d = (decimal)Math.Round(v, 4);
+            return d < 0.2000M ? 0.2000M : d > 0.5000M ? 0.5000M : d;
+        }
+
+        /// <summary>The picks the saved corrections are looked up by: projector, meter, correction file, observer, Color Temp.</summary>
+        private sealed class WhiteLookup
+        {
+            public string Serial, Meter, Correction, Observer, ColorTemp;
+        }
+
+        private WhiteLookup WhiteKey() => new WhiteLookup
+        {
+            Serial = WhiteTarget.ProjectorSerial(),
+            Meter = CurrentMeterName(),
+            Correction = WhiteCorrection.FileNameOf(_userCorrection),
+            Observer = ArgyllConfig.NormalizeObserver(GetComboValue(_cmbObserver, ArgyllConfig.Observer1931)),
+            ColorTemp = WhiteTarget.PictureSetting("colorTemp")
+        };
+
+        private void RefreshWhiteStatus()
+        {
+            if (_lblWhiteStatus == null || _suppressWhiteEvents || _loadingConfig) return;
+            bool on = _chkWhite.Checked;
+            bool custom = _cmbWhiteTarget.SelectedIndex == 1;
+            _cmbWhiteTarget.Enabled = on;
+            _numWhiteX.Enabled = _numWhiteY.Enabled = on && custom;
+            _numWhiteX.Visible = _numWhiteY.Visible = _lblWhiteX.Visible = _lblWhiteY.Visible = custom;
+
+            var tx = (double)_numWhiteX.Value;
+            var ty = (double)_numWhiteY.Value;
+            var target = custom ? string.Format(CultureInfo.InvariantCulture, "x {0:0.0000}, y {1:0.0000}", tx, ty) : "D65";
+
+            var key = WhiteKey();
+            var saved = WhiteCorrectionStore.Find(key.Serial, key.Meter, key.Correction, key.Observer);
+            var problem = saved?.Problem(tx, ty);
+            bool usable = saved != null && problem == null;
+
+            _btnWhiteReset.Visible = on && saved != null;
+            _btnWhiteRemeasure.Visible = on && usable;
+            _btnWhiteRemeasure.Text = _whiteRemeasure ? "Use the saved correction" : "Measure again";
+            _whiteActions.Visible = _whiteActionsSpacer.Visible = _btnWhiteReset.Visible || _btnWhiteRemeasure.Visible;
+
+            string text;
+            if (!on)
+                text = "Off.";
+            else if (saved == null)
+                text = "Not set up yet: run AutoCal once and click Save correction when it finishes.";
+            else if (problem != null)
+                text = "The saved correction can't reach " + target + ". The next calibration measures a new one; " +
+                       "click Save correction when it finishes.";
+            else if (_whiteRemeasure)
+                text = "The next calibration measures the miss again; click Save correction when it finishes.";
+            else
+            {
+                text = "Ready. Correction measured " + saved.Updated + ".";
+                if (saved.LastCheck != null && saved.LastCheck.Length == 2)
+                {
+                    var miss = WhiteCorrection.Miss(saved.LastCheck[0], saved.LastCheck[1], tx, ty);
+                    text += miss <= WhiteCorrection.GoodEnough
+                        ? " The last calibration landed on target."
+                        : string.Format(CultureInfo.InvariantCulture,
+                            " The last calibration landed {0:0.0000} off; the next one offers to refine it.", miss);
+                }
+            }
+            _lblWhiteStatus.Text = text;
+
+            var detail = "Saved per projector, meter, correction file and observer.\nNow: " +
+                         DescribeWhiteKey(key.Meter, key.Correction, null) + ".";
+            if (saved != null)
+                detail += string.Format(CultureInfo.InvariantCulture,
+                    "\nAutoCal's own white (what the correction cancels): x {0:0.0000}, y {1:0.0000}, about {2:0} K.",
+                    saved.LandingX, saved.LandingY, WhiteCorrection.Cct(saved.LandingX, saved.LandingY));
+            new ToolTip().SetToolTip(_lblWhiteStatus, detail);
+        }
+
+        private static string DescribeWhiteKey(string meter, string correction, string colorTemp)
+        {
+            var m = string.IsNullOrEmpty(meter) ? "this meter" : meter;
+            var c = string.IsNullOrEmpty(correction) ? "no correction file" : correction;
+            var t = string.IsNullOrEmpty(colorTemp) ? "" : " at Color Temp. " + colorTemp;
+            return m + " with " + c + t;
+        }
+
+        private void ResetWhiteCorrection()
+        {
+            var key = WhiteKey();
+            if (MessageBox.Show(this,
+                    "Delete the saved white correction?\n\n" +
+                    "The next calibration then runs as usual and measures the miss again.",
+                    "White Point", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                return;
+            try
+            {
+                WhiteCorrectionStore.Remove(key.Serial, key.Meter, key.Correction, key.Observer);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Couldn't delete it:\n" + ex.Message, "White Point", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            RefreshWhiteStatus();
         }
 
         // spotread lists meters as e.g. "hid:/31 (X-Rite i1 DisplayPro, ColorMunki Display)" or
