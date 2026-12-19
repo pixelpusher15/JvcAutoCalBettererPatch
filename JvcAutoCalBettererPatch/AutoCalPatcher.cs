@@ -558,6 +558,7 @@ namespace JvcAutoCalBettererPatch
                     var selectItem = FindType(mod, "AppCtrl.SelectItem");
                     AttachArgyllButtonToSelectItem(selectItem, mod, bridgeDllPath, report);
                     PatchObserverColourTemp(mod, bridgeDllPath, report);
+                    PatchWhiteTarget(mod, bridgeDllPath, report);
                 }
 
                 mod.Write(destTempPath);
@@ -655,6 +656,74 @@ namespace JvcAutoCalBettererPatch
                 if (loads == 0)
                     throw new InvalidOperationException("Expected the Robertson table in AppControl.calcColotTemp.");
                 report.Steps.Add($"Patched AppControl.calcColotTemp ({loads} Robertson table reads follow the ArgyllCMS observer).");
+            }
+        }
+
+        /// <summary>
+        /// AutoCal 14 v2.0, NZ500/NZ700 (doCalib.DoCalib_SCORPIO): tells ArgyllSensorBridge.WhiteTarget which stage of a
+        /// calibration AutoCal is measuring, so a saved white correction reaches AutoCal only during the gamma and colour
+        /// stages, and the "Log before/after calibration" sweeps (and so the result screen) get the real readings.
+        /// DoCalib_SCORPIO reads the meter at exactly four places, one per stage: log before, gamma, colour, log after.
+        /// </summary>
+        private static void PatchWhiteTarget(ModuleDefMD mod, string bridgeDllPath, PatchReport report)
+        {
+            using (var bridgeMod = ModuleDefMD.Load(File.ReadAllBytes(bridgeDllPath)))
+            {
+                var hook = FindType(bridgeMod, "ArgyllSensorBridge.WhiteTarget");
+                IMethod Hook(string name, int args)
+                {
+                    var m = hook.Methods.FirstOrDefault(x => x.Name == name && x.Parameters.Count == args && x.IsStatic && x.IsPublic);
+                    if (m == null) throw new InvalidOperationException($"ArgyllSensorBridge.WhiteTarget.{name} ({args} arguments) not found.");
+                    return mod.Import(m);
+                }
+
+                var appControl = FindType(mod, "AppCtrl.AppControl");
+                var doCalib = FindType(mod, "AppCtrl.doCalib");
+                var resultCalib = FindType(mod, "AppCtrl.resultCalib");
+                var scorpio = FindMethod(doCalib, "DoCalib_SCORPIO");
+
+                // The colour-stage reading: the third of DoCalib_SCORPIO's four getValue calls, after the colour pattern
+                // (showTestPatternCMSControl) and before the colour maths (makeM2Data).
+                scorpio.Body.SimplifyBranches();
+                var instrs = scorpio.Body.Instructions;
+                var reads = FindCallIndices(instrs, "getValue");
+                if (reads.Count != 4)
+                    throw new InvalidOperationException($"Expected 4 meter reads (getValue) in DoCalib_SCORPIO, found {reads.Count}.");
+                var logs = FindCallIndices(instrs, "logCalib_leo3");
+                var gammas = FindCallIndices(instrs, "gammaCalib_leo3");
+                var colourPatterns = FindCallIndices(instrs, "showTestPatternCMSControl");
+                var maths = FindCallIndices(instrs, "makeM2Data");
+                if (logs.Count != 2 || gammas.Count != 1 || colourPatterns.Count == 0 || maths.Count != 1)
+                    throw new InvalidOperationException("DoCalib_SCORPIO does not have the expected log, gamma and colour stages.");
+                if (!(logs[0] < reads[0] && reads[0] < gammas[0] && gammas[0] < reads[1] &&
+                      colourPatterns[0] < reads[2] && reads[2] < maths[0] && maths[0] < logs[1] && logs[1] < reads[3]))
+                    throw new InvalidOperationException("DoCalib_SCORPIO's meter reads are not in the expected order (log, gamma, colour, log).");
+                // Stack-neutral: a static void() call between pushing getValue's arguments and the call itself.
+                instrs.Insert(reads[2], Instruction.Create(OpCodes.Call, Hook("OnColorReading", 0)));
+                instrs.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnCalibrationStart", 0)));
+                scorpio.Body.OptimizeBranches();
+                report.Steps.Add("Patched doCalib.DoCalib_SCORPIO (white target: calibration start and colour-stage reading).");
+
+                var log = FindMethod(appControl, "logCalib_leo3");
+                log.Body.SimplifyBranches();
+                log.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnLogPattern", 1)));
+                log.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Ldarg_1));
+                log.Body.OptimizeBranches();
+                report.Steps.Add("Patched AppControl.logCalib_leo3 (white target: log sweeps get real readings).");
+
+                var gamma = FindMethod(appControl, "gammaCalib_leo3");
+                gamma.Body.SimplifyBranches();
+                gamma.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnGammaPattern", 0)));
+                gamma.Body.OptimizeBranches();
+                report.Steps.Add("Patched AppControl.gammaCalib_leo3 (white target: gamma stage).");
+
+                // Nothing after the calibration window closes is corrected (a stopped run never reaches the result screen).
+                PrependCall(FindMethod(doCalib, "doCalib_FormClosing"), Hook("OnCalibrationEnd", 1));
+                report.Steps.Add("Patched doCalib.doCalib_FormClosing (white target: calibration end).");
+
+                AppendCallBeforeReturns(FindMethod(resultCalib, "resultCalib_Load"), Hook("OnResultScreen", 1));
+                report.Steps.Add("Patched resultCalib.resultCalib_Load (white target: report where white landed).");
+
             }
         }
 
