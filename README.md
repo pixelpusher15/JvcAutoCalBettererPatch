@@ -90,4 +90,4 @@ Everything I figured out about how AutoCal calibrates (what it measures, what it
 
 ## Credits and license
 
-MIT, see [LICENSE](LICENSE). The bundled meter corrections aren't covered by it: NZ500/NZ700/NZ900 filter on by DV-Consulting, NZ9 by BlackCobbler, NZ7/NZ8/NP5 measured with a JETI spectraval by another owner, and the NZ900 filter off converted from the ColorChecker i1D3 spectral data.
+MIT, see [LICENSE](LICENSE). The bundled meter corrections aren't covered by it: NZ500/NZ700/NZ900 filter on by DV-Consulting, NZ9 by BlackCobbler, NZ7/NZ8/NP5 measured with a JETI spectraval by another owner, and the NZ900 filter off converted from ColorChecker's Qalif spectroradiometer measurements (the same data DV-Consulting's files come from).
