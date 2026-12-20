@@ -34,7 +34,7 @@ The white correction also gave back about 3% light compared with the uncorrected
 
 ## Install
 
-1. Download the files and keep them in one folder: `JvcAutoCalBettererPatch.exe`, `ArgyllSensorBridge.dll`, `AutoCalWindowMask.dll`, `dnlib.dll`.
+1. Download the zip from the [latest release](https://github.com/pixelpusher15/JvcAutoCalBettererPatch/releases/latest) and unzip it into one folder. Keep all the files together: `JvcAutoCalBettererPatch.exe` needs `ArgyllSensorBridge.dll`, `AutoCalWindowMask.dll` and `dnlib.dll` next to it.
 2. Close AutoCal, run `JvcAutoCalBettererPatch.exe`, pick your AutoCal and click **Apply Patch**. It asks for admin rights because AutoCal lives in Program Files.
 3. The patcher grabs ArgyllCMS 3.5.0 from argyllcms.com and checks it. If you put an `ArgyllCMS\` folder next to the patcher it uses that instead.
 
