@@ -2,6 +2,8 @@
 
 I've been working on a patch for JVC's AutoCal (14 v2.0 and 13 v1.20) to fix the stuff that's always bugged me about it. It's free and open source: [URL]https://github.com/pixelpusher15/JvcAutoCalBettererPatch[/URL]
 
+[B]Warning:[/B] I built this with a lot of help from AI (Claude). I've only tested it on my NZ500, nothing else. It patches JVC's software and sends settings to your projector, so use it at your own risk. You assume all risk for anything that happens. It backs up your AutoCal files and Restore puts them back, but no promises.
+
 [B]What it does[/B]
 [LIST]
 [*][B]Any ArgyllCMS meter.[/B] Adds an ArgyllCMS button to AutoCal's sensor screen, so you can use an i1 Display Pro, Calibrite, SpyderX, i1Pro, JETI, Klein, whatever ArgyllCMS supports. Corrections for the NZ500, NZ700, NZ900, NZ7, NZ8, NZ9 and NP5 are built in (filter off and on where there's a filter). No NZ800 yet, if anyone has one send it my way.

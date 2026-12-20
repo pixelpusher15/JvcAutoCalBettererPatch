@@ -8,6 +8,9 @@ A patcher for JVC's AutoCal (Projector Calibration Software 14 v2.0 and 13 v1.20
 
 Your original AutoCal files are backed up and **Restore Original AutoCal** puts them back byte for byte.
 
+> [!WARNING]
+> I built this with a lot of help from AI (Claude). I've only tested it on my NZ500, nothing else. It patches JVC's software and sends settings to your projector, so use it at your own risk. You assume all risk for anything that happens. It backs up your AutoCal files and Restore puts them back, but no promises.
+
 ![Patcher](docs/images/shot-1-patcher.png)
 
 ## Results on my NZ500
