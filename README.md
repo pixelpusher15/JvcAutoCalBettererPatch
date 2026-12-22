@@ -70,7 +70,7 @@ Want a different white? Pick **Custom** and enter the x, y.
 
 ### Other options
 
-- **Reading mode:** Use **Projector** with the diffuser out of the way. **Ambient** (diffuser over the sensor, facing the projector) is only for Gamma calibration, since it measures the projector instead of the screen. White point correction is off in Ambient. On an i1Display Pro or Calibrite, **Connect Meter** checks the diffuser and won't continue if it doesn't match.
+- **Reading mode:** Use **Projector** with the diffuser out of the way. **Ambient** (diffuser over the sensor, facing the projector) is only for Gamma calibration, since it measures the projector instead of the screen. White point correction is off in Ambient. AutoCal 13's **Environment Setting** needs Ambient too. On an i1Display Pro or Calibrite, **Connect Meter** checks the diffuser and won't continue if it doesn't match.
 - **Observer:** CIE 1931 2° is the standard. The CIE 2015 observers are there if you calibrate that way. AutoCal then gets the readings as that observer sees them, same as HCFR and Calman do. They need a spectro or a `.ccss` correction.
 - **Show more options** has luminance scale, high-res spectral, skip meter self-calibration, fixed integration time, the debug log and extra spotread arguments. Most people won't need any of it.
 - AutoCal's own **Reference Meter Emulating** correction gets applied on top of the ArgyllCMS readings too. **Connect Meter** reminds you if it's on.

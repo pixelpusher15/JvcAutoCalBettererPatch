@@ -1086,8 +1086,7 @@ namespace ArgyllSensorBridge
             var spotread = cfg.ResolveSpotreadPath();
             if (!File.Exists(spotread))
             {
-                Prompt.Tell(this, "ArgyllCMS", "Can't find ArgyllCMS",
-                    "spotread.exe isn't at " + spotread + ". Run the patcher again to reinstall it.", PromptIcon.Error);
+                ArgyllBridge.TellNoArgyll(this, spotread);
                 return;
             }
             // Only a correction the picked meter will be given must exist. A spectrometer (or a Klein with a .ccss)

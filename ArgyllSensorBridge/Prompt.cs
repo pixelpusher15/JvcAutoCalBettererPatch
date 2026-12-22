@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -7,6 +8,66 @@ using System.Windows.Forms;
 namespace ArgyllSensorBridge
 {
     public enum PromptIcon { None, Information, Warning, Error }
+
+    /// <summary>One dialog on screen, which any thread can close.</summary>
+    internal sealed class OpenPrompt
+    {
+        private volatile Form _form;
+        private volatile bool _closed;
+
+        public void Attach(Form form)
+        {
+            // Closed before its window existed: close it as soon as it shows.
+            form.Shown += (s, e) => { if (_closed) form.Close(); };
+            _form = form;
+        }
+
+        public void Close()
+        {
+            _closed = true;
+            var form = _form;
+            try
+            {
+                if (form != null && form.IsHandleCreated)
+                    form.BeginInvoke((Action)form.Close);
+            }
+            catch (InvalidOperationException) { /* it just closed */ }
+        }
+    }
+
+    /// <summary>Dialogs that belong to one piece of work. Closing the group closes them, and no more will open.</summary>
+    public sealed class PromptGroup
+    {
+        private readonly List<OpenPrompt> _open = new List<OpenPrompt>();
+        private bool _closed;
+
+        internal bool Add(OpenPrompt prompt)
+        {
+            lock (_open)
+            {
+                if (_closed) return false;
+                _open.Add(prompt);
+                return true;
+            }
+        }
+
+        internal void Remove(OpenPrompt prompt)
+        {
+            lock (_open)
+                _open.Remove(prompt);
+        }
+
+        /// <summary>Doesn't wait for them to close, so it's safe from any thread.</summary>
+        public void Close()
+        {
+            lock (_open)
+            {
+                _closed = true;
+                foreach (var prompt in _open)
+                    prompt.Close();
+            }
+        }
+    }
 
     /// <summary>
     /// Every dialog in the bridge and the patcher, laid out the way the Windows guidelines describe: a short title,
@@ -23,36 +84,59 @@ namespace ArgyllSensorBridge
         /// </summary>
         /// <param name="defaultButton">The button Enter clicks.</param>
         public static int Show(IWin32Window owner, string title, string instruction, string details, PromptIcon icon,
-            int defaultButton, params string[] buttons)
+            int defaultButton, params string[] buttons) =>
+            ShowIn(null, owner, title, instruction, details, icon, defaultButton, buttons);
+
+        /// <summary>
+        /// The same, as part of <paramref name="group"/>: closing the group closes the dialog, which then returns -1.
+        /// </summary>
+        public static int ShowIn(PromptGroup group, IWin32Window owner, string title, string instruction, string details,
+            PromptIcon icon, int defaultButton, params string[] buttons)
         {
             if (buttons == null || buttons.Length == 0)
                 buttons = new[] { "OK" };
 
+            var open = new OpenPrompt();
+            if (group != null && !group.Add(open))
+                return -1;
             var busy = _busy;
             busy?.Pause();
             try
             {
-                return ShowOnTopOrOwned(owner, title, instruction, details, icon, defaultButton, buttons);
+                return ShowOnTopOrOwned(open, owner, title, instruction, details, icon, defaultButton, buttons);
             }
             finally
             {
                 busy?.Resume();
+                group?.Remove(open);
             }
         }
 
-        private static int ShowOnTopOrOwned(IWin32Window owner, string title, string instruction, string details,
-            PromptIcon icon, int defaultButton, string[] buttons)
+        private static int ShowOnTopOrOwned(OpenPrompt open, IWin32Window owner, string title, string instruction,
+            string details, PromptIcon icon, int defaultButton, string[] buttons)
         {
             if (owner != null || Application.MessageLoop)
-                return ShowOn(owner, title, instruction, details, icon, defaultButton, buttons);
+                return ShowOn(open, owner, title, instruction, details, icon, defaultButton, buttons);
 
             int result = -1;
-            var t = new Thread(() => result = ShowOn(null, title, instruction, details, icon, defaultButton, buttons));
+            bool answered = false;
+            var t = new Thread(() => result = ShowOn(open, null, title, instruction, details, icon, defaultButton, buttons));
             t.SetApartmentState(ApartmentState.STA);
             t.IsBackground = true;
-            t.Start();
-            t.Join();
-            return result;
+            try
+            {
+                t.Start();
+                t.Join();
+                answered = true;
+                return result;
+            }
+            finally
+            {
+                // AutoCal aborts its measuring thread when the user leaves the page. Nobody is waiting for the answer
+                // then, so don't leave the dialog up with buttons that do nothing.
+                if (!answered)
+                    open.Close();
+            }
         }
 
         /// <summary>An error or notice with a single OK button.</summary>
@@ -65,13 +149,14 @@ namespace ArgyllSensorBridge
             PromptIcon icon = PromptIcon.None) =>
             Show(owner, title, instruction, details, icon, 0, action, "Cancel") == 0;
 
-        private static int ShowOn(IWin32Window owner, string title, string instruction, string details, PromptIcon icon,
-            int defaultButton, string[] buttons)
+        private static int ShowOn(OpenPrompt open, IWin32Window owner, string title, string instruction, string details,
+            PromptIcon icon, int defaultButton, string[] buttons)
         {
             try
             {
                 using (var dlg = Build(owner == null, title, instruction, details, icon, defaultButton, buttons, out var result))
                 {
+                    open.Attach(dlg);
                     if (owner != null && !(owner is Control c && c.IsDisposed))
                         dlg.ShowDialog(owner);
                     else

@@ -202,6 +202,7 @@ namespace ArgyllSensorBridge
         private readonly Func<bool> _repositionPromptCallback;
         private readonly Func<WrongPositionPrompt, WrongPositionChoice> _wrongPositionCallback;
         private DateTime _wrongPositionStoppedUtc = DateTime.MinValue;
+        private readonly PromptGroup _prompts = new PromptGroup();
         private readonly SpotreadFallbacks _fallbacks = new SpotreadFallbacks();
         private readonly List<string> _adjustmentNotes = new List<string>();
         private readonly object _sync = new object();
@@ -245,6 +246,9 @@ namespace ArgyllSensorBridge
         /// <summary>True once <see cref="CheckPosition"/> got a reading, so the diffuser matches the reading mode.</summary>
         public bool PositionConfirmed { get; private set; }
 
+        /// <summary>True once the user canceled the meter's own calibration, or aiming the meter again after it.</summary>
+        public bool CalibrationCanceled { get; private set; }
+
         /// <summary>Returns <see cref="SwitchedToMode"/> and clears it, so a caller acts on each switch once.</summary>
         public string TakeModeSwitch()
         {
@@ -285,6 +289,8 @@ namespace ArgyllSensorBridge
                 }
                 catch { }
             }
+            // A reading waiting for an answer holds the locks, so whoever is stopping it would wait for the user too.
+            _prompts.Close();
             try { _dataSignal.Set(); } catch { }
         }
 
@@ -875,6 +881,7 @@ namespace ArgyllSensorBridge
         {
             if (!_calibrationPromptCallback(CleanPromptText(text)))
             {
+                CalibrationCanceled = true;
                 try { SendLine("Q"); } catch { }
                 return false;
             }
@@ -890,7 +897,9 @@ namespace ArgyllSensorBridge
             if (!_repositionPending) return true;
             _repositionPending = false;
             Log("Calibration done; asking the user to aim the meter at the screen again.");
-            return _repositionPromptCallback();
+            if (_repositionPromptCallback()) return true;
+            CalibrationCanceled = true;
+            return false;
         }
 
         internal static bool NeedsMeterMoved(string text)
@@ -991,7 +1000,9 @@ namespace ArgyllSensorBridge
         /// What to show when a reading fails on the meter's position. Ambient isn't offered when the calibration
         /// includes Color (<paramref name="colorStage"/>), since Color needs the screen.
         /// </summary>
-        internal static WrongPositionPrompt BuildWrongPositionPrompt(string meterName, string mode, bool colorStage)
+        /// <param name="environment">AutoCal 13's Environment Setting, which needs Ambient.</param>
+        internal static WrongPositionPrompt BuildWrongPositionPrompt(string meterName, string mode, bool colorStage,
+            bool environment)
         {
             if (!MeterKinds.HasDiffuser(meterName))
             {
@@ -1001,6 +1012,24 @@ namespace ArgyllSensorBridge
                     Instruction = "Set the meter to its " + ModeName(mode) + " position",
                     Details = "On a ColorMunki, turn the dial."
                 };
+            }
+
+            if (environment)
+            {
+                return mode == "a"
+                    ? new WrongPositionPrompt
+                    {
+                        Title = "Diffuser Isn't Covering the Sensor",
+                        Instruction = "Cover the sensor with the diffuser",
+                        Details = "Environment Setting measures the projector's light through it."
+                    }
+                    : new WrongPositionPrompt
+                    {
+                        Title = "Diffuser Is Covering the Sensor",
+                        Instruction = "Switch to Ambient",
+                        Details = "Environment Setting measures the projector's light through the diffuser, so leave it on.",
+                        SwitchMode = "a"
+                    };
             }
 
             if (mode == "a")
@@ -1068,20 +1097,32 @@ namespace ArgyllSensorBridge
                 return WrongPositionChoice.Stop;
             }
 
-            var prompt = BuildWrongPositionPrompt(_config.MeterName, CurrentMode, AutoCalRunsColorStage());
+            var prompt = BuildWrongPositionPrompt(_config.MeterName, CurrentMode, AutoCalRunsColorStage(),
+                AutoCalMeasuresEnvironment());
             Log("Meter in the wrong position for " + ModeName(CurrentMode) + " mode; asking the user.");
             var choice = _wrongPositionCallback(prompt);
             if (choice == WrongPositionChoice.Switch && prompt.SwitchMode == null)
                 choice = WrongPositionChoice.Retry;
-            Log("Wrong position: user chose " + choice + ".");
+            Log(_cancelled ? "Wrong position: stopped before the user answered." : "Wrong position: user chose " + choice + ".");
             if (choice == WrongPositionChoice.Stop)
                 _wrongPositionStoppedUtc = DateTime.UtcNow;
             return choice;
         }
 
-        /// <summary>True when AutoCal's Calibration Type includes Color.</summary>
+        /// <summary>
+        /// True in AutoCal 13's Environment Setting (focusForm 4), which measures the projector's light with the
+        /// diffuser on and has nothing to do with Calibration Type. AutoCal 14 doesn't have it.
+        /// </summary>
+        internal static bool AutoCalMeasuresEnvironment()
+        {
+            try { return ArgyllBridge.ReadAutoCalField("focusForm") is int form && form == 4; }
+            catch { return false; }
+        }
+
+        /// <summary>True when AutoCal's Calibration Type includes Color and it's used for what's being measured.</summary>
         internal static bool AutoCalRunsColorStage()
         {
+            if (AutoCalMeasuresEnvironment()) return false;
             try { return ArgyllBridge.ReadAutoCalField("swColor") is bool color && color; }
             catch { return false; }
         }
@@ -1099,12 +1140,12 @@ namespace ArgyllSensorBridge
             return false;
         }
 
-        private static WrongPositionChoice DefaultWrongPositionPrompt(WrongPositionPrompt prompt)
+        private WrongPositionChoice DefaultWrongPositionPrompt(WrongPositionPrompt prompt)
         {
             var buttons = prompt.SwitchMode != null
                 ? new[] { "Try Again", "Switch to " + ModeName(prompt.SwitchMode), "Cancel" }
                 : new[] { "Try Again", "Cancel" };
-            int i = Prompt.Show(null, prompt.Title, prompt.Instruction, prompt.Details, PromptIcon.Warning, 0, buttons);
+            int i = Prompt.ShowIn(_prompts, null, prompt.Title, prompt.Instruction, prompt.Details, PromptIcon.Warning, 0, buttons);
             if (i == 0) return WrongPositionChoice.Retry;
             if (i == 1 && prompt.SwitchMode != null) return WrongPositionChoice.Switch;
             return WrongPositionChoice.Stop;
@@ -1114,10 +1155,10 @@ namespace ArgyllSensorBridge
         /// spotread's instructions for calibrating the meter, as a dialog: what to do first ("Place the instrument on its
         /// reflective white reference"), without spotread's keyboard prompts.
         /// </summary>
-        private static bool DefaultCalibrationPrompt(string message)
+        private bool DefaultCalibrationPrompt(string message)
         {
             SplitCalibrationText(message, out var instruction, out var details);
-            return Prompt.Show(null, "Calibrate the Meter", instruction, details, PromptIcon.None, 0, "Calibrate", "Cancel") == 0;
+            return Prompt.ShowIn(_prompts, null, "Calibrate the Meter", instruction, details, PromptIcon.None, 0, "Calibrate", "Cancel") == 0;
         }
 
         /// <summary>Turns spotread's calibration prompt into an instruction and optional detail, dropping its key prompts.</summary>
@@ -1126,8 +1167,9 @@ namespace ArgyllSensorBridge
             var text = Regex.Replace(message ?? "", @"\s+", " ");
             foreach (var p in new[]
             {
-                @",?\s*and then hit any key to continue", @",?\s*or hit Esc or Q to (abort|give up)", @"hit any key to continue",
-                @"Hit Esc or Q to (abort|give up)", @"press any key to continue"
+                @",?\s*and then hit any key to continue", @",?\s*or hit Esc or Q to (abort|give up)(,?\s*or S to skip)?",
+                @"hit any key to retry,?\s*or Esc or Q to abort", @"hit any key to continue", @"Hit Esc or Q to (abort|give up)",
+                @"press any key to continue"
             })
                 text = Regex.Replace(text, p, "", RegexOptions.IgnoreCase);
             text = text.Trim().TrimEnd(':', ',', '.', ' ');
@@ -1146,8 +1188,8 @@ namespace ArgyllSensorBridge
                 details += ".";
         }
 
-        private static bool DefaultRepositionPrompt() =>
-            Prompt.Show(null, "Meter Calibrated", "Aim the meter at the screen again",
+        private bool DefaultRepositionPrompt() =>
+            Prompt.ShowIn(_prompts, null, "Meter Calibrated", "Aim the meter at the screen again",
                 "Put it back where it measures, then continue.", PromptIcon.None, 0, "Continue", "Cancel") == 0;
 
         /// <summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Reflection;
 using System.Resources;
 using System.Windows.Forms;
@@ -459,8 +460,12 @@ namespace ArgyllSensorBridge
                     if (!session.Start())
                     {
                         var err = session.LastError;
+                        var spotread = cfg.ResolveSpotreadPath();
                         session.Dispose();
-                        TellNotConnected(err);
+                        if (!File.Exists(spotread))
+                            TellNoArgyll(null, spotread);
+                        else if (!session.CalibrationCanceled)
+                            TellNotConnected(err);
                         return -1;
                     }
 
@@ -482,13 +487,15 @@ namespace ArgyllSensorBridge
                 return -1;
             }
 
-            bool ambient;
+            bool aim;
             lock (Sync)
             {
                 // Ambient with Color never gets here: the ArgyllCMS window doesn't connect with it.
-                ambient = string.Equals((_activeConfig?.MeasureMode ?? "").Trim(), "a", StringComparison.OrdinalIgnoreCase);
+                // AutoCal 13's Environment Setting says where to aim the meter itself.
+                aim = string.Equals((_activeConfig?.MeasureMode ?? "").Trim(), "a", StringComparison.OrdinalIgnoreCase) &&
+                      !SpotreadSession.AutoCalMeasuresEnvironment();
                 items = ConnectWarning(session);
-                warning = (ambient ? SpotreadSession.AmbientAimInstruction + "\n" : "") + string.Join("\n", items);
+                warning = (aim ? SpotreadSession.AmbientAimInstruction + "\n" : "") + string.Join("\n", items);
                 if (warning.Length == 0)
                     _lastConnectWarning = null;
                 if (warning.Length == 0 || warning == _lastConnectWarning)
@@ -501,7 +508,7 @@ namespace ArgyllSensorBridge
             // One note: its first sentence (the problem) is the main instruction, the rest goes below it.
             // Several: a summary line, then each note in full. In Ambient, where to put the meter comes first.
             string instruction, details;
-            if (ambient)
+            if (aim)
             {
                 instruction = SpotreadSession.AmbientAimInstruction;
                 bool gamma = false;
@@ -527,6 +534,10 @@ namespace ArgyllSensorBridge
             CloseDevice();
             return -1;
         }
+
+        internal static void TellNoArgyll(IWin32Window owner, string spotread) =>
+            Prompt.Tell(owner, "ArgyllCMS", "Can't find ArgyllCMS",
+                "spotread.exe isn't at " + spotread + ". Run the patcher again to reinstall it.", PromptIcon.Error);
 
         private static void TellNotConnected(string err) =>
             Prompt.Tell(null, "Meter Not Connected", "Couldn't connect to the meter",

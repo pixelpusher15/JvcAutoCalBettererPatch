@@ -867,8 +867,8 @@ namespace JvcAutoCalBettererPatch
                 return true;
 
             if (!Prompt.Confirm(this, "Administrator Rights", "Changing AutoCal needs Administrator rights",
-                    "Windows will ask for permission, then the patcher will close and reopen. Click the same button again " +
-                    "when it does.", "Continue as Administrator"))
+                    "This changes files in " + dir + ".\n\nWindows will ask for permission, then the patcher will close and reopen. " +
+                    "Click the same button again when it does.", "Continue as Administrator"))
                 return false;
 
             try
