@@ -62,6 +62,7 @@ namespace ArgyllSensorBridge
         private CheckBox _chkNonAdaptive;
         private CheckBox _chkEnableLog;
         private TextBox _txtExtraArgs;
+        private TextBox _txtUnlock;
         private Label _lblStatus;
 
         private CheckBox _chkWhite;
@@ -324,6 +325,19 @@ namespace ArgyllSensorBridge
             };
             AddRow(advGrid, "Luminance scale", _numYScale);
 
+            _txtUnlock = new TextBox { Dock = DockStyle.Fill, MinimumSize = new Size(FieldWidth, 0), Margin = new Padding(3, 3, 3, 0) };
+            AddRow(advGrid, "Unlock code", _txtUnlock);
+            var unlockHint = new Label
+            {
+                Text = "Only for locked meters, like the Calman C6. Paste the code here.",
+                AutoSize = true,
+                MaximumSize = new Size(FieldWidth, 0),
+                ForeColor = Color.DimGray,
+                Font = new Font("Segoe UI", 8f),
+                Margin = new Padding(3, 0, 3, 4)
+            };
+            AddRow(advGrid, "", unlockHint);
+
             var flags = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 4, 0, 2), WrapContents = true, MaximumSize = new Size(FieldWidth + 10, 0) };
             _chkHighRes = NewCheck("High-resolution spectral");
             _chkDisableAutoCal = NewCheck("Skip meter self-calibration");
@@ -479,6 +493,7 @@ namespace ArgyllSensorBridge
             _chkNonAdaptive.Checked = cfg.NonAdaptive;
             _chkEnableLog.Checked = cfg.EnableLog;
             _txtExtraArgs.Text = cfg.ExtraArgs ?? "";
+            _txtUnlock.Text = cfg.UnlockCode ?? "";
             if (cfg.YScale >= 0.01 && cfg.YScale <= 1000)
                 _numYScale.Value = (decimal)cfg.YScale;
 
@@ -499,7 +514,8 @@ namespace ArgyllSensorBridge
 
             // Show the hidden options when one of them was changed, so nothing set there goes unseen.
             SetMoreOptionsVisible(cfg.HighRes || cfg.DisableAutoCal || cfg.NonAdaptive || !cfg.EnableLog ||
-                                  !string.IsNullOrWhiteSpace(cfg.ExtraArgs) || Math.Abs(cfg.YScale - 1.0) > 1e-9);
+                                  !string.IsNullOrWhiteSpace(cfg.ExtraArgs) || !string.IsNullOrWhiteSpace(cfg.UnlockCode) ||
+                                  Math.Abs(cfg.YScale - 1.0) > 1e-9);
         }
 
         private void SetMoreOptionsVisible(bool visible)
@@ -613,6 +629,7 @@ namespace ArgyllSensorBridge
                 NonAdaptive = _chkNonAdaptive.Checked,
                 PortIndex = portIdx,
                 ExtraArgs = _txtExtraArgs.Text.Trim(),
+                UnlockCode = _txtUnlock.Text.Trim(),
                 YScale = (double)_numYScale.Value,
                 TimeoutMs = _initialConfig.TimeoutMs > 0 ? _initialConfig.TimeoutMs : 30000,
                 EnableLog = _chkEnableLog.Checked,
@@ -954,9 +971,23 @@ namespace ArgyllSensorBridge
             }
         }
 
+        /// <summary>False, after saying so, if what's in the Unlock code box can't be one.</summary>
+        private bool CheckUnlockCode()
+        {
+            if (ArgyllConfig.TryParseUnlockCode(_txtUnlock.Text, out _)) return true;
+            SetMoreOptionsVisible(true);
+            Prompt.Tell(this, "Unlock Code", "Check the unlock code",
+                "It should be 16 characters, or two groups of 8, using only 0-9 and A-F. Spaces, commas, brackets and 0x are fine.",
+                PromptIcon.Warning);
+            _txtUnlock.Focus();
+            _txtUnlock.SelectAll();
+            return false;
+        }
+
         private async void BtnTest_Click(object sender, EventArgs e)
         {
             if (_busy) return;
+            if (!CheckUnlockCode()) return;
             var cfg = BuildConfig();
             if (!File.Exists(cfg.ResolveSpotreadPath()))
             {
@@ -1040,7 +1071,8 @@ namespace ArgyllSensorBridge
                 else
                 {
                     SetStatus("Test reading failed." + noteText, Color.Firebrick);
-                    Prompt.Tell(this, "Test Reading", "The test reading failed", ArgyllBridge.Shorten(err, 600), PromptIcon.Warning);
+                    if (!ArgyllBridge.TellLocked(this, err, cfg))
+                        Prompt.Tell(this, "Test Reading", "The test reading failed", ArgyllBridge.Shorten(err, 600), PromptIcon.Warning);
                 }
             }
             catch (Exception ex)
@@ -1072,6 +1104,8 @@ namespace ArgyllSensorBridge
 
         private void BtnOk_Click(object sender, EventArgs e)
         {
+            if (!CheckUnlockCode()) return;
+
             // Calibration Type can only be changed from AutoCal's main menu, so it's settled by now.
             if (GetComboValue(_cmbMode, "p") == "a" && SpotreadSession.AutoCalRunsColorStage())
             {

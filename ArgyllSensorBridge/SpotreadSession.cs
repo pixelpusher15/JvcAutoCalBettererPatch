@@ -407,6 +407,11 @@ namespace ArgyllSensorBridge
                 StandardErrorEncoding = Encoding.ASCII
             };
             psi.EnvironmentVariables["ARGYLL_NOT_INTERACTIVE"] = "1";
+            if (ArgyllConfig.TryParseUnlockCode(_config.UnlockCode, out var unlock) && unlock.Length > 0)
+            {
+                psi.EnvironmentVariables["I1D3_ESCAPE"] = unlock;
+                Log("Using the unlock code from the settings.");
+            }
 
             try
             {

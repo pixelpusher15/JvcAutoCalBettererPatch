@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -98,6 +99,34 @@ namespace ArgyllSensorBridge
 
         /// <summary>Optional extra raw CLI arguments appended to spotread</summary>
         public string ExtraArgs { get; set; } = "";
+
+        /// <summary>
+        /// Unlock code for an i1Display Pro sold locked to other software (such as the Calman C6), as the user typed it;
+        /// "" = none. See <see cref="TryParseUnlockCode"/>.
+        /// </summary>
+        public string UnlockCode { get; set; } = "";
+
+        /// <summary>
+        /// Turns an unlock code into the 16 hex digits ArgyllCMS takes in I1D3_ESCAPE. Accepts it the ways it gets
+        /// posted: 16 digits, or two numbers with or without 0x, commas and brackets. Blank is valid and gives "".
+        /// </summary>
+        public static bool TryParseUnlockCode(string text, out string code)
+        {
+            code = "";
+            text = (text ?? "").Trim();
+            if (text.Length == 0) return true;
+            var parts = Regex.Split(text, @"[\s{}()\[\],;:\-""']+").Where(p => p.Length > 0)
+                .Select(p => p.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? p.Substring(2) : p).ToArray();
+            if (parts.Length == 0 || parts.Any(p => !Regex.IsMatch(p, "^[0-9A-Fa-f]+$"))) return false;
+            if (parts.Length == 2 && parts.All(p => p.Length <= 8))
+                code = parts[0].PadLeft(8, '0') + parts[1].PadLeft(8, '0'); // a number written without its leading zeros
+            else if (parts.Length == 1 && parts[0].Length == 16)
+                code = parts[0];
+            else
+                return false;
+            code = code.ToLowerInvariant();
+            return true;
+        }
 
         /// <summary>Optional constant multiplier on X, Y, Z (default 1.0)</summary>
         public double YScale { get; set; } = 1.0;

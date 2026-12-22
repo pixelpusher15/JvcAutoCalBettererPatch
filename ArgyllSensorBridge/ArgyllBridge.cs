@@ -464,7 +464,7 @@ namespace ArgyllSensorBridge
                         session.Dispose();
                         if (!File.Exists(spotread))
                             TellNoArgyll(null, spotread);
-                        else if (!session.CalibrationCanceled)
+                        else if (!session.CalibrationCanceled && !TellLocked(null, err, cfg))
                             TellNotConnected(err);
                         return -1;
                     }
@@ -538,6 +538,26 @@ namespace ArgyllSensorBridge
         internal static void TellNoArgyll(IWin32Window owner, string spotread) =>
             Prompt.Tell(owner, "ArgyllCMS", "Can't find ArgyllCMS",
                 "spotread.exe isn't at " + spotread + ". Run the patcher again to reinstall it.", PromptIcon.Error);
+
+        /// <summary>
+        /// If <paramref name="err"/> says the meter is locked to other software, says what to do about it and returns true.
+        /// </summary>
+        internal static bool TellLocked(IWin32Window owner, string err, ArgyllConfig cfg)
+        {
+            // ArgyllCMS: "Don't know unlock code for device", "Failed to find correct unlock code", "Wrong unlock code",
+            // "Instrument is an unknown OEM version".
+            err = err ?? "";
+            if (err.IndexOf("unlock code", StringComparison.OrdinalIgnoreCase) < 0 &&
+                err.IndexOf("unknown OEM version", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+
+            bool tried = !string.IsNullOrWhiteSpace(cfg?.UnlockCode);
+            Prompt.Tell(owner, "Meter Is Locked",
+                tried ? "The unlock code didn't work" : "This meter needs an unlock code",
+                (tried ? "Check it" : "Enter it") + " under Show more options in ArgyllCMS Meter Setup.",
+                PromptIcon.Warning);
+            return true;
+        }
 
         private static void TellNotConnected(string err) =>
             Prompt.Tell(null, "Meter Not Connected", "Couldn't connect to the meter",
