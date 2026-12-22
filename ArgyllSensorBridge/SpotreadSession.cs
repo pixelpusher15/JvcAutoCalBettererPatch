@@ -38,6 +38,28 @@ namespace ArgyllSensorBridge
         public override string ToString() => $"#{PortIndex}: {Description}";
     }
 
+    /// <summary>What to do when the meter refuses to read because its diffuser (or dial) is in the wrong position.</summary>
+    public enum WrongPositionChoice
+    {
+        /// <summary>The user moved the meter: read again in the same mode.</summary>
+        Retry,
+        /// <summary>Switch to the mode that matches the diffuser (<see cref="WrongPositionPrompt.SwitchMode"/>) and read again.</summary>
+        Switch,
+        /// <summary>Fail the reading.</summary>
+        Stop
+    }
+
+    public sealed class WrongPositionPrompt
+    {
+        public string Title { get; set; }
+        /// <summary>The first line: what to do.</summary>
+        public string Instruction { get; set; }
+        /// <summary>Optional second line.</summary>
+        public string Details { get; set; }
+        /// <summary>The reading mode that matches the diffuser ("a" or "p"); null when no switch can be offered.</summary>
+        public string SwitchMode { get; set; }
+    }
+
     /// <summary>
     /// Options spotread refused for the connected meter, learned from its startup errors so the
     /// next start leaves them out instead of failing again.
@@ -104,7 +126,7 @@ namespace ArgyllSensorBridge
                  output.IndexOf("Need spectral information for custom illuminant or observer", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 ObserverRefused = true;
-                note = "This meter can't change observer, so readings use CIE 1931.";
+                note = "This meter can't switch observers. It's using CIE 1931.";
                 return true;
             }
 
@@ -136,7 +158,7 @@ namespace ArgyllSensorBridge
                  output.IndexOf("doesn't have Colorimeter Correction Matrix capability", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 DropCorrection = true;
-                note = "This meter can't use the selected correction file, so it is measuring without one.";
+                note = "This meter can't use the selected correction. It's measuring without one.";
                 return true;
             }
 
@@ -145,7 +167,7 @@ namespace ArgyllSensorBridge
                  output.IndexOf("Setting display type ix", StringComparison.OrdinalIgnoreCase) >= 0))
             {
                 DropDisplayType = true;
-                note = "This meter doesn't have the selected display type, so its default is used.";
+                note = "This meter doesn't support the selected display type. It's using its default.";
                 return true;
             }
 
@@ -178,6 +200,9 @@ namespace ArgyllSensorBridge
         private readonly string _baseDir;
         private readonly Func<string, bool> _calibrationPromptCallback;
         private readonly Func<bool> _repositionPromptCallback;
+        private readonly Func<WrongPositionPrompt, WrongPositionChoice> _wrongPositionCallback;
+        private DateTime _wrongPositionStoppedUtc = DateTime.MinValue;
+        private readonly PromptGroup _prompts = new PromptGroup();
         private readonly SpotreadFallbacks _fallbacks = new SpotreadFallbacks();
         private readonly List<string> _adjustmentNotes = new List<string>();
         private readonly object _sync = new object();
@@ -215,16 +240,35 @@ namespace ArgyllSensorBridge
         /// <summary>Options spotread refused for this meter so far.</summary>
         public SpotreadFallbacks Fallbacks => _fallbacks;
 
+        /// <summary>The mode this session switched to to match the diffuser (already set in its config), or null.</summary>
+        public string SwitchedToMode { get; private set; }
+
+        /// <summary>True once <see cref="CheckPosition"/> got a reading, so the diffuser matches the reading mode.</summary>
+        public bool PositionConfirmed { get; private set; }
+
+        /// <summary>True once the user canceled the meter's own calibration, or aiming the meter again after it.</summary>
+        public bool CalibrationCanceled { get; private set; }
+
+        /// <summary>Returns <see cref="SwitchedToMode"/> and clears it, so a caller acts on each switch once.</summary>
+        public string TakeModeSwitch()
+        {
+            var m = SwitchedToMode;
+            SwitchedToMode = null;
+            return m;
+        }
+
         /// <param name="calibrationPromptCallback">Shows spotread's calibration instructions; false cancels.</param>
         /// <param name="repositionPromptCallback">After a calibration that moved the meter (white tile, cap,
         /// calibration position), asks the user to aim it at the screen again; false cancels.</param>
+        /// <param name="wrongPositionCallback">Asks what to do when the diffuser (or dial) is in the wrong position.</param>
         public SpotreadSession(ArgyllConfig config, string baseDir = null, Func<string, bool> calibrationPromptCallback = null,
-            Func<bool> repositionPromptCallback = null)
+            Func<bool> repositionPromptCallback = null, Func<WrongPositionPrompt, WrongPositionChoice> wrongPositionCallback = null)
         {
             _config = config ?? throw new ArgumentNullException(nameof(config));
             _baseDir = baseDir ?? ArgyllConfig.GetInstallDir();
             _calibrationPromptCallback = calibrationPromptCallback ?? DefaultCalibrationPrompt;
             _repositionPromptCallback = repositionPromptCallback ?? DefaultRepositionPrompt;
+            _wrongPositionCallback = wrongPositionCallback ?? DefaultWrongPositionPrompt;
         }
 
         /// <summary>
@@ -245,6 +289,8 @@ namespace ArgyllSensorBridge
                 }
                 catch { }
             }
+            // A reading waiting for an answer holds the locks, so whoever is stopping it would wait for the user too.
+            _prompts.Close();
             try { _dataSignal.Set(); } catch { }
         }
 
@@ -314,13 +360,13 @@ namespace ArgyllSensorBridge
         }
 
         public const string ObserverNotUsedNote =
-            "The CIE 2015 observer is only used with a recognised spectrometer, or a .ccss correction the meter accepts, so readings use CIE 1931.";
+            "The CIE 2015 observer needs a spectro or a .ccss correction. It's using CIE 1931.";
         public const string ObserverKleinNote =
-            "Klein meters can't change observer (they take .ccmx matrices), so readings use CIE 1931.";
+            "Klein meters can't switch observers. It's using CIE 1931.";
         public const string ObserverUnsupportedNote =
-            "This ArgyllCMS version can't use the CIE 2015 observer, so readings use CIE 1931.";
+            "This version of ArgyllCMS doesn't support the CIE 2015 observer. It's using CIE 1931.";
         public const string ExtraObserverNote =
-            "-Q in Extra spotread args is ignored: pick the observer in the Observer list.";
+            "-Q in Extra spotread args is ignored. Pick the observer from the Observer list.";
 
         private void AddNote(string note)
         {
@@ -536,6 +582,69 @@ namespace ArgyllSensorBridge
                             }
                             ClearBuffer();
                             SendLine("");
+                            sw.Restart();
+                            continue;
+                        }
+
+                        // Diffuser (or ColorMunki dial) in the wrong position: ask, then retake the reading. spotread
+                        // either waits at "any other key to retry" or, as with an i1Display Pro, is already back at its
+                        // ready prompt, where another key would start a reading.
+                        bool atRetryPrompt = IsRetryPrompt(text);
+                        if (IsWrongPosition(text) && (atRetryPrompt || IsReadyPrompt(text)))
+                        {
+                            var choice = HandleWrongPosition();
+                            if (choice == WrongPositionChoice.Stop)
+                            {
+                                LastError = "Meter sensor is in the wrong position for " + ModeName(CurrentMode) + " mode.";
+                                Log("WARN: " + LastError);
+                                // Answer the retry prompt so spotread is back at its ready prompt for the next reading.
+                                if (atRetryPrompt)
+                                {
+                                    ClearBuffer();
+                                    SendLine("");
+                                }
+                                if (!atRetryPrompt || WaitForPromptTail(5000))
+                                {
+                                    _needsResync = false;
+                                    completedCleanly = true;
+                                }
+                                return false;
+                            }
+
+                            if (choice == WrongPositionChoice.Switch)
+                            {
+                                var from = CurrentMode;
+                                var to = SuggestedMode(from);
+                                _config.MeasureMode = to;
+                                SwitchedToMode = to;
+                                AddNote(ModeSwitchNotePrefix + "from " + ModeName(from) + " to " + ModeName(to) + " to match the diffuser.");
+                                Log("Restarting spotread in " + ModeName(to) + " mode.");
+                                if (!StartLocked())
+                                    return false; // StartLocked set LastError
+                                proc = _process;
+                            }
+                            else if (atRetryPrompt)
+                            {
+                                // Retry: the user moved the meter. Any key but Esc/Q takes spotread back to its ready prompt.
+                                ClearBuffer();
+                                SendLine("");
+                                if (!WaitForReadyPrompt(5000))
+                                {
+                                    LastError = "The meter didn't return to its ready prompt after the position warning.";
+                                    Log("ERROR: " + LastError);
+                                    return false;
+                                }
+                            }
+
+                            _needsResync = true;
+                            _unsentRequest = true;
+                            ClearBuffer();
+                            try { }
+                            finally
+                            {
+                                SendLine("");
+                                _unsentRequest = false;
+                            }
                             sw.Restart();
                             continue;
                         }
@@ -772,6 +881,7 @@ namespace ArgyllSensorBridge
         {
             if (!_calibrationPromptCallback(CleanPromptText(text)))
             {
+                CalibrationCanceled = true;
                 try { SendLine("Q"); } catch { }
                 return false;
             }
@@ -787,7 +897,9 @@ namespace ArgyllSensorBridge
             if (!_repositionPending) return true;
             _repositionPending = false;
             Log("Calibration done; asking the user to aim the meter at the screen again.");
-            return _repositionPromptCallback();
+            if (_repositionPromptCallback()) return true;
+            CalibrationCanceled = true;
+            return false;
         }
 
         internal static bool NeedsMeterMoved(string text)
@@ -838,27 +950,247 @@ namespace ArgyllSensorBridge
             return lines.Length > 0 ? lines[0].Trim() : "";
         }
 
-        private static bool DefaultCalibrationPrompt(string message) =>
-            TopmostPrompt(message + "\n\nClick OK when ready to calibrate, or Cancel to abort.");
+        // ---------- the meter's sensor in the wrong position ----------
 
-        private static bool DefaultRepositionPrompt() =>
-            TopmostPrompt("Meter calibration finished.\n\nPut the meter back in its measuring position, aimed at the projector screen, " +
-                          "then click OK to continue. Cancel stops the measurement.");
+        /// <summary>How the note about a mode switch the user just picked starts.</summary>
+        internal const string ModeSwitchNotePrefix = "Switched Reading mode ";
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+        /// <summary>Shown on Connect Meter when Reading mode is Ambient: how to place the meter.</summary>
+        public const string AmbientAimInstruction = "Ambient is set up. Point the meter at the projector";
+
+        /// <summary>Goes below <see cref="AmbientAimInstruction"/>. Only confirms what's known to be right.</summary>
+        internal static string AmbientAimDetails(bool diffuserOn, bool gamma)
+        {
+            var confirmed = diffuserOn && gamma ? "The diffuser is on and Calibration Type is Gamma.\n\n"
+                : diffuserOn ? "The diffuser is on.\n\n"
+                : gamma ? "Calibration Type is Gamma.\n\n"
+                : "";
+            return confirmed + "Put the meter at the screen, facing the lens. AutoCal's next page says to face the screen, " +
+                   "but that's not for Ambient. White point correction is off.";
+        }
+
+        /// <summary>spotread's "Spot read failed due to the sensor being in the wrong position".</summary>
+        internal static bool IsWrongPosition(string text) =>
+            !string.IsNullOrEmpty(text) && text.IndexOf("wrong position", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        /// <summary>The reading mode this session uses: "p", "e" or "a".</summary>
+        private string CurrentMode
+        {
+            get
+            {
+                var m = (_config.MeasureMode ?? "p").Trim().ToLowerInvariant();
+                return m == "a" || m == "e" ? m : "p";
+            }
+        }
+
+        /// <summary>The mode that matches the diffuser when <paramref name="mode"/> doesn't: Ambient, or back to Projector.</summary>
+        internal static string SuggestedMode(string mode) => mode == "a" ? "p" : "a";
+
+        internal static string ModeName(string mode)
+        {
+            switch (mode)
+            {
+                case "a": return "Ambient";
+                case "e": return "Display";
+                default: return "Projector";
+            }
+        }
 
         /// <summary>
-        /// An OK/Cancel prompt for AutoCal's measuring thread, which has no window of its own: shown on top of every
-        /// window and brought to the front, so it can't open behind AutoCal and leave the run looking hung.
+        /// What to show when a reading fails on the meter's position. Ambient isn't offered when the calibration
+        /// includes Color (<paramref name="colorStage"/>), since Color needs the screen.
         /// </summary>
-        internal static bool TopmostPrompt(string text, string caption = "ArgyllCMS Instrument Calibration", bool warning = false)
+        /// <param name="environment">AutoCal 13's Environment Setting, which needs Ambient.</param>
+        internal static WrongPositionPrompt BuildWrongPositionPrompt(string meterName, string mode, bool colorStage,
+            bool environment)
         {
-            const uint MB_OKCANCEL = 0x1, MB_ICONWARNING = 0x30, MB_ICONINFORMATION = 0x40, MB_SETFOREGROUND = 0x10000, MB_TOPMOST = 0x40000;
-            const int IDOK = 1;
-            return MessageBoxW(IntPtr.Zero, text, caption,
-                MB_OKCANCEL | (warning ? MB_ICONWARNING : MB_ICONINFORMATION) | MB_SETFOREGROUND | MB_TOPMOST) == IDOK;
+            if (!MeterKinds.HasDiffuser(meterName))
+            {
+                return new WrongPositionPrompt
+                {
+                    Title = "Meter in the Wrong Position",
+                    Instruction = "Set the meter to its " + ModeName(mode) + " position",
+                    Details = "On a ColorMunki, turn the dial."
+                };
+            }
+
+            if (environment)
+            {
+                return mode == "a"
+                    ? new WrongPositionPrompt
+                    {
+                        Title = "Diffuser Isn't Covering the Sensor",
+                        Instruction = "Cover the sensor with the diffuser",
+                        Details = "Environment Setting measures the projector's light through it."
+                    }
+                    : new WrongPositionPrompt
+                    {
+                        Title = "Diffuser Is Covering the Sensor",
+                        Instruction = "Switch to Ambient",
+                        Details = "Environment Setting measures the projector's light through the diffuser, so leave it on.",
+                        SwitchMode = "a"
+                    };
+            }
+
+            if (mode == "a")
+            {
+                return new WrongPositionPrompt
+                {
+                    Title = "Diffuser Isn't Covering the Sensor",
+                    Instruction = "Cover the sensor with the diffuser",
+                    Details = "Ambient measures through the diffuser. To measure the screen instead, switch to Projector.",
+                    SwitchMode = "p"
+                };
+            }
+
+            if (colorStage)
+            {
+                return new WrongPositionPrompt
+                {
+                    Title = "Diffuser Is Covering the Sensor",
+                    Instruction = "Move the diffuser off the sensor",
+                    Details = "Color calibration has to measure the screen, so it won't work through the diffuser."
+                };
+            }
+
+            return new WrongPositionPrompt
+            {
+                Title = "Diffuser Is Covering the Sensor",
+                Instruction = "Move the diffuser off the sensor",
+                Details = "Or, to measure through the diffuser, switch to Ambient. Ambient is only for Gamma calibration, and " +
+                          "white point correction is off.",
+                SwitchMode = "a"
+            };
         }
+
+        /// <summary>
+        /// Takes one reading to find out whether the diffuser matches the reading mode, asking the user if it doesn't.
+        /// False if they canceled, or if spotread wouldn't start in the mode they switched to (then
+        /// <paramref name="error"/> says why). The reading itself isn't used, and one that fails for another reason is
+        /// left for the calibration to report. Only for meters whose diffuser spotread can tell apart.
+        /// </summary>
+        public bool CheckPosition(out string error)
+        {
+            error = null;
+            if (!MeterKinds.HasDiffuser(_config.MeterName)) return true;
+            var before = _wrongPositionStoppedUtc;
+            if (TakeReading(out _))
+            {
+                PositionConfirmed = true;
+                return true;
+            }
+            if (_wrongPositionStoppedUtc != before) return false;
+            if (SwitchedToMode != null && (_process == null || _process.HasExited))
+            {
+                error = LastError ?? "";
+                return false;
+            }
+            return true;
+        }
+
+        private WrongPositionChoice HandleWrongPosition()
+        {
+            // AutoCal retries a failed reading a few times: after a Stop, fail those without asking again.
+            if (DateTime.UtcNow - _wrongPositionStoppedUtc < TimeSpan.FromSeconds(20))
+            {
+                Log("Meter still in the wrong position just after Stop; failing the reading without asking again.");
+                return WrongPositionChoice.Stop;
+            }
+
+            var prompt = BuildWrongPositionPrompt(_config.MeterName, CurrentMode, AutoCalRunsColorStage(),
+                AutoCalMeasuresEnvironment());
+            Log("Meter in the wrong position for " + ModeName(CurrentMode) + " mode; asking the user.");
+            var choice = _wrongPositionCallback(prompt);
+            if (choice == WrongPositionChoice.Switch && prompt.SwitchMode == null)
+                choice = WrongPositionChoice.Retry;
+            Log(_cancelled ? "Wrong position: stopped before the user answered." : "Wrong position: user chose " + choice + ".");
+            if (choice == WrongPositionChoice.Stop)
+                _wrongPositionStoppedUtc = DateTime.UtcNow;
+            return choice;
+        }
+
+        /// <summary>
+        /// True in AutoCal 13's Environment Setting (focusForm 4), which measures the projector's light with the
+        /// diffuser on and has nothing to do with Calibration Type. AutoCal 14 doesn't have it.
+        /// </summary>
+        internal static bool AutoCalMeasuresEnvironment()
+        {
+            try { return ArgyllBridge.ReadAutoCalField("focusForm") is int form && form == 4; }
+            catch { return false; }
+        }
+
+        /// <summary>True when AutoCal's Calibration Type includes Color and it's used for what's being measured.</summary>
+        internal static bool AutoCalRunsColorStage()
+        {
+            if (AutoCalMeasuresEnvironment()) return false;
+            try { return ArgyllBridge.ReadAutoCalField("swColor") is bool color && color; }
+            catch { return false; }
+        }
+
+        private bool WaitForReadyPrompt(int maxMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < maxMs)
+            {
+                if (_cancelled || _disposed) return false;
+                if (IsReadyPrompt(GetBufferSnapshot())) return true;
+                if (_exited || (_process != null && _process.HasExited)) return false;
+                _dataSignal.WaitOne(50);
+            }
+            return false;
+        }
+
+        private WrongPositionChoice DefaultWrongPositionPrompt(WrongPositionPrompt prompt)
+        {
+            var buttons = prompt.SwitchMode != null
+                ? new[] { "Try Again", "Switch to " + ModeName(prompt.SwitchMode), "Cancel" }
+                : new[] { "Try Again", "Cancel" };
+            int i = Prompt.ShowIn(_prompts, null, prompt.Title, prompt.Instruction, prompt.Details, PromptIcon.Warning, 0, buttons);
+            if (i == 0) return WrongPositionChoice.Retry;
+            if (i == 1 && prompt.SwitchMode != null) return WrongPositionChoice.Switch;
+            return WrongPositionChoice.Stop;
+        }
+
+        /// <summary>
+        /// spotread's instructions for calibrating the meter, as a dialog: what to do first ("Place the instrument on its
+        /// reflective white reference"), without spotread's keyboard prompts.
+        /// </summary>
+        private bool DefaultCalibrationPrompt(string message)
+        {
+            SplitCalibrationText(message, out var instruction, out var details);
+            return Prompt.ShowIn(_prompts, null, "Calibrate the Meter", instruction, details, PromptIcon.None, 0, "Calibrate", "Cancel") == 0;
+        }
+
+        /// <summary>Turns spotread's calibration prompt into an instruction and optional detail, dropping its key prompts.</summary>
+        internal static void SplitCalibrationText(string message, out string instruction, out string details)
+        {
+            var text = Regex.Replace(message ?? "", @"\s+", " ");
+            foreach (var p in new[]
+            {
+                @",?\s*and then hit any key to continue", @",?\s*or hit Esc or Q to (abort|give up)(,?\s*or S to skip)?",
+                @"hit any key to retry,?\s*or Esc or Q to abort", @"hit any key to continue", @"Hit Esc or Q to (abort|give up)",
+                @"press any key to continue"
+            })
+                text = Regex.Replace(text, p, "", RegexOptions.IgnoreCase);
+            text = text.Trim().TrimEnd(':', ',', '.', ' ');
+            if (text.Length == 0)
+            {
+                instruction = "Get the meter ready to calibrate";
+                details = null;
+                return;
+            }
+            int i = text.IndexOf(". ", StringComparison.Ordinal);
+            instruction = (i < 0 ? text : text.Substring(0, i)).TrimEnd('.', ',');
+            details = i < 0 ? null : text.Substring(i + 2).Trim();
+            if (instruction.Length > 0)
+                instruction = char.ToUpperInvariant(instruction[0]) + instruction.Substring(1);
+            if (!string.IsNullOrEmpty(details) && !details.EndsWith("."))
+                details += ".";
+        }
+
+        private bool DefaultRepositionPrompt() =>
+            Prompt.ShowIn(_prompts, null, "Meter Calibrated", "Aim the meter at the screen again",
+                "Put it back where it measures, then continue.", PromptIcon.None, 0, "Continue", "Cancel") == 0;
 
         /// <summary>
         /// How long one reading may take. Spectrometers (JETI, i1Pro) integrate for a long time on near-black patches,
@@ -879,13 +1211,20 @@ namespace ArgyllSensorBridge
 
         private void ReadStreamLoop(StreamReader reader, string tag, int generation)
         {
-            var buf = new char[512];
+            // Read the pipe itself: when more than the buffer arrives at once, StreamReader.Read holds back the rest until
+            // spotread prints something else. The end of its prompt never showed up, and the reading stalled.
+            var stream = reader.BaseStream;
+            var decoder = reader.CurrentEncoding.GetDecoder();
+            var bytes = new byte[4096];
+            var buf = new char[reader.CurrentEncoding.GetMaxCharCount(bytes.Length)];
             try
             {
                 while (true)
                 {
-                    int n = reader.Read(buf, 0, buf.Length);
-                    if (n <= 0) break;
+                    int read = stream.Read(bytes, 0, bytes.Length);
+                    if (read <= 0) break;
+                    int n = decoder.GetChars(bytes, 0, read, buf, 0);
+                    if (n == 0) continue;
                     var chunk = new string(buf, 0, n);
                     lock (_bufLock)
                     {

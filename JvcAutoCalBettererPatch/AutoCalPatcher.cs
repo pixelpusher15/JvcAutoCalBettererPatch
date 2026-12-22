@@ -176,7 +176,7 @@ namespace JvcAutoCalBettererPatch
             catch { }
 
             return running.Count > 0
-                ? "Please close " + string.Join(" and ", running) + " before modifying AutoCal files."
+                ? "Close " + string.Join(" and ", running) + " first"
                 : null;
         }
 
@@ -187,7 +187,7 @@ namespace JvcAutoCalBettererPatch
             {
                 var runningErr = CheckRunningProcesses();
                 if (runningErr != null)
-                    throw new InvalidOperationException(runningErr);
+                    throw new InvalidOperationException(runningErr + ".");
 
                 if (!Directory.Exists(dir))
                     throw new DirectoryNotFoundException("AutoCal directory not found: " + dir);
@@ -251,7 +251,7 @@ namespace JvcAutoCalBettererPatch
             {
                 var runningErr = CheckRunningProcesses();
                 if (runningErr != null)
-                    throw new InvalidOperationException(runningErr);
+                    throw new InvalidOperationException(runningErr + ".");
 
                 var t = AutoCalTarget.Detect(options.AutoCalDir);
                 if (t == null || !IsValidAutoCalDir(options.AutoCalDir))

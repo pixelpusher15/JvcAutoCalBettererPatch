@@ -136,7 +136,7 @@ namespace ArgyllSensorBridge
         public string Problem(double targetX, double targetY)
         {
             if (!IsChromaticity(LandingX, LandingY))
-                return "the saved white is not a valid colour";
+                return "AutoCal's white isn't a valid color";
             if (Math.Abs(LandingX - targetX) > MaxLandingDistance || Math.Abs(LandingY - targetY) > MaxLandingDistance)
                 return string.Format(CultureInfo.InvariantCulture,
                     "AutoCal's white ({0:0.0000}, {1:0.0000}) is too far from the target ({2:0.0000}, {3:0.0000}) to correct",
@@ -151,10 +151,10 @@ namespace ArgyllSensorBridge
             }
             catch (InvalidOperationException)
             {
-                return "the saved primaries are not usable";
+                return "The measured primaries aren't usable";
             }
             if (k.Any(v => double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v - 1) > MaxWeightChange))
-                return "the correction would change a primary by more than 15%";
+                return "The correction would change a primary by more than 15%";
             return null;
         }
 

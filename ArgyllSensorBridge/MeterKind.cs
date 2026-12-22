@@ -71,6 +71,18 @@ namespace ArgyllSensorBridge
         public static bool UsesDisplayType(MeterKind kind) =>
             kind == MeterKind.Colorimeter || kind == MeterKind.Unknown;
 
+        /// <summary>
+        /// i1Display Pro family (incl. Calibrite and ColorMunki Display). ArgyllCMS can tell where its diffuser is, which
+        /// it can't on the older i1 Display 1 and 2.
+        /// </summary>
+        public static bool HasDiffuser(string meterName)
+        {
+            if (string.IsNullOrWhiteSpace(meterName)) return false;
+            var n = meterName;
+            return Has(n, "DisplayPro") || Has(n, "Display Pro") || Has(n, "Display Plus") ||
+                   Has(n, "Calibrite") || Has(n, "ColorMunki Display");
+        }
+
         private static bool Has(string s, string part) => s.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0;
     }
 }
