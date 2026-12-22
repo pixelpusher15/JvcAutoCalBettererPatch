@@ -40,6 +40,8 @@ namespace ArgyllSensorBridge
             public double TargetX, TargetY;
             public string Serial, MeterName, CorrectionFile, Observer, ColorTemp, ColorProfile;
             public bool Calibrated, GammaRan, ColorRan;
+            /// <summary>Some readings came in Ambient mode: nothing in this run is corrected, reported or saved.</summary>
+            public bool Ambient;
             public int LogStep = -1;
             public int CorrectedReadings;
             public readonly Dictionary<int, List<double[]>> After = new Dictionary<int, List<double[]>>();
@@ -62,7 +64,21 @@ namespace ArgyllSensorBridge
                     _stage = Stage.None;
                 }
                 var cfg = ArgyllBridge.ActiveConfig;
-                if (cfg == null || !cfg.WhiteTargetEnabled || !ArgyllBridge.MeasuringWithArgyll())
+                if (cfg == null || !ArgyllBridge.MeasuringWithArgyll())
+                    return;
+
+                if (IsAmbient(cfg))
+                {
+                    // Ambient measures the projector, not the screen. Fine for gamma (each channel is scaled to its own
+                    // 100%), not for color or white.
+                    // Connect Meter already warned if Calibration Type includes Color.
+                    Log("White target: off for this run (Reading mode is Ambient).");
+                    if (ArgyllBridge.ReadAutoCalField("swColor") is bool colorStage && colorStage)
+                        Log("WARN: Calibration Type includes Color, but Reading mode is Ambient.");
+                    return;
+                }
+
+                if (!cfg.WhiteTargetEnabled)
                     return;
 
                 var run = new Run
@@ -171,6 +187,14 @@ namespace ArgyllSensorBridge
             {
                 var run = _run;
                 if (run == null) return;
+                if (IsAmbient(ArgyllBridge.ActiveConfig))
+                {
+                    // Switched to Ambient mid-run: stop correcting.
+                    if (!run.Ambient)
+                        Log("White target: switched to Ambient mid-run, correction off from here.");
+                    run.Ambient = true;
+                    return;
+                }
                 switch (_stage)
                 {
                     case Stage.Log:
@@ -207,6 +231,11 @@ namespace ArgyllSensorBridge
                 _stage = Stage.None;
             }
             if (run == null || !run.Calibrated) return;
+            if (run.Ambient)
+            {
+                Log("White target: part of this run was in Ambient, nothing to report or save.");
+                return;
+            }
             if (!run.ColorRan)
             {
                 // A Gamma-only run leaves the colour matrix, and so the white, as it was.
@@ -270,17 +299,16 @@ namespace ArgyllSensorBridge
                 if (problem != null)
                 {
                     WhiteCorrectionStore.Save(checkedCorrection);
-                    Ask(owner, "White Point",
-                        Invariant($"With the white correction, AutoCal's white landed at {landed}, {miss:0.0000} from your target {target}.\n\n") +
-                        "This run can't refine the correction: " + problem + ".",
-                        "OK", null);
+                    Prompt.Tell(owner, "White Point", Invariant($"AutoCal's white missed your target by {miss:0.0000}"),
+                        $"It landed at {landed}. Your target is {target}. This calibration can't refine the correction. {problem}.",
+                        PromptIcon.Information);
                     return;
                 }
 
-                var refine = Ask(owner, "White Point",
-                    Invariant($"With the white correction, AutoCal's white landed at {landed}, {miss:0.0000} from your target {target}.\n\n") +
-                    "Refine the correction from this run? The next calibration then aims closer. This run stays as it is.",
-                    "Refine correction", "Keep as is");
+                var refine = Prompt.Show(owner, "White Point", "Refine the white correction?",
+                    Invariant($"AutoCal's white landed at {landed}, {miss:0.0000} from your target {target}. ") +
+                    "Refining makes the next calibration land closer. This one stays as it is.",
+                    PromptIcon.None, 0, "Refine", "Keep As Is") == 0;
                 WhiteCorrectionStore.Save(refine ? WithKey(refined, run) : checkedCorrection);
                 if (refine)
                     Log(Invariant($"White target: correction refined; AutoCal's white is now taken as x {refined.LandingX:0.0000}, y {refined.LandingY:0.0000}."));
@@ -291,24 +319,21 @@ namespace ArgyllSensorBridge
             var why = measured.Problem(run.TargetX, run.TargetY);
             if (why != null)
             {
-                Ask(owner, "White Point",
-                    $"AutoCal's white landed at {landed}. Your target is {target}.\n\n" +
-                    "This run can't be used as a white correction: " + why + ".",
-                    "OK", null);
+                Prompt.Tell(owner, "White Point", "This calibration can't be used as a white correction",
+                    $"{why}. AutoCal's white landed at {landed}. Your target is {target}.", PromptIcon.Warning);
                 return;
             }
 
             var next = run.GammaRan
-                ? "Then run AutoCal again; that calibration lands on your target. You don't need to SAVE this one."
-                : "Then switch AutoCal back to Gamma + Color and run it again; that calibration lands on your target. " +
-                  "This Color-only run was just for measuring, so don't SAVE it.";
+                ? "After you save, calibrate again to land on your target. You don't need to press SAVE in AutoCal for this one."
+                : "After you save, set Calibration Type back to Gamma + Color and calibrate again. This Color calibration " +
+                  "was only for measuring, so don't press SAVE in AutoCal.";
             var close = miss <= WhiteCorrection.GoodEnough
-                ? "\n\nAutoCal already landed very close to your target, so the correction will change little."
+                ? " It's already close, so the correction will change little."
                 : "";
-            var save = Ask(owner, "White Point",
-                $"AutoCal's white landed at {landed}. Your target is {target}.{close}\n\n" +
-                "Click Save correction to keep this measurement. " + next,
-                "Save correction", "Don't save");
+            var save = Prompt.Show(owner, "White Point", "Save this white correction?",
+                $"AutoCal's white landed at {landed}. Your target is {target}.{close}\n\n{next}",
+                PromptIcon.None, 0, "Save", "Don't Save") == 0;
             if (!save) return;
 
             WhiteCorrectionStore.Save(measured);
@@ -397,43 +422,8 @@ namespace ArgyllSensorBridge
             }
         }
 
-        /// <summary>A two-button question owned by <paramref name="owner"/>; true for the first button.</summary>
-        private static bool Ask(Form owner, string title, string text, string yes, string no)
-        {
-            using (var dlg = new Form
-            {
-                Text = title,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                ShowInTaskbar = owner == null,
-                TopMost = owner == null,
-                StartPosition = owner == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
-                Font = new Font("Segoe UI", 9.5f),
-                AutoScaleMode = AutoScaleMode.Dpi,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = new Padding(16)
-            })
-            {
-                var layout = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Dock = DockStyle.Fill };
-                layout.Controls.Add(new Label { Text = text, AutoSize = true, MaximumSize = new Size(480, 0), Margin = new Padding(0, 0, 0, 14) });
-                var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, Margin = new Padding(0) };
-                var yesBtn = new Button { Text = yes, AutoSize = true, DialogResult = DialogResult.OK, Padding = new Padding(10, 3, 10, 3) };
-                if (no != null)
-                {
-                    var noBtn = new Button { Text = no, AutoSize = true, DialogResult = DialogResult.Cancel, Padding = new Padding(10, 3, 10, 3) };
-                    buttons.Controls.Add(noBtn);
-                    dlg.CancelButton = noBtn;
-                }
-                buttons.Controls.Add(yesBtn);
-                dlg.AcceptButton = yesBtn;
-                layout.Controls.Add(buttons);
-                dlg.Controls.Add(layout);
-                var result = owner != null && !owner.IsDisposed ? dlg.ShowDialog(owner) : dlg.ShowDialog();
-                return result == DialogResult.OK;
-            }
-        }
+        private static bool IsAmbient(ArgyllConfig cfg) =>
+            cfg != null && string.Equals((cfg.MeasureMode ?? "").Trim(), "a", StringComparison.OrdinalIgnoreCase);
 
         private static string Format(double[,] m) =>
             Invariant($"[{m[0, 0]:0.00000} {m[0, 1]:0.00000} {m[0, 2]:0.00000}; {m[1, 0]:0.00000} {m[1, 1]:0.00000} {m[1, 2]:0.00000}; {m[2, 0]:0.00000} {m[2, 1]:0.00000} {m[2, 2]:0.00000}]");

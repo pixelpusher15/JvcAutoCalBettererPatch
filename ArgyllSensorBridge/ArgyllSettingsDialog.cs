@@ -70,6 +70,7 @@ namespace ArgyllSensorBridge
         private NumericUpDown _numWhiteY;
         private Label _lblWhiteStatus;
         private Label _lblWhiteAbout;
+        private TableLayoutPanel _whiteGrid;
         private Button _btnWhiteRemeasure;
         private bool _whiteRemeasure;
         private Button _btnWhiteReset;
@@ -197,13 +198,15 @@ namespace ArgyllSensorBridge
             {
                 new ComboItem("Projector", "p"),
                 new ComboItem("Display / screen", "e"),
-                new ComboItem("Ambient light (reads lux, not cd/m²)", "a")
+                new ComboItem("Ambient (reads lux, not cd/m²)", "a")
             });
             new ToolTip().SetToolTip(_cmbMode,
                 "Projector: aim the meter at the screen (or the lens), the usual choice.\n" +
                 "Display / screen: the meter against a screen; the same absolute readings.\n" +
-                "Ambient light: the meter's diffuser facing the projector. Colour is right, but it reads the light falling on\n" +
-                "it in lux, which AutoCal shows as cd/m², so the brightness shown is about π ÷ screen gain times the screen's.");
+                "Ambient: diffuser over the sensor, facing the projector. Only for Gamma calibration, since it measures\n" +
+                "the projector, not the screen. White point correction is off. It reads lux, so AutoCal's brightness\n" +
+                "numbers come out about π ÷ screen gain too high.");
+            _cmbMode.SelectedIndexChanged += (s, e) => RefreshWhiteStatus();
             AddRow(meterGrid, "Reading mode", _cmbMode);
             root.Controls.Add(meter);
 
@@ -269,10 +272,10 @@ namespace ArgyllSensorBridge
                 "CIE 1931 2°: the standard. Matches other people's meters and calibrations.\n" +
                 "CIE 2015 2°: the meter reads with the newer CIE 2015 observer, which narrow-band (laser) light fools less\n" +
                 "than 1931, mostly in white and blue.\n" +
-                "CIE 2015 10°: the same with the large-field (10°) observer, which sees colours across a wider part of the eye.\n" +
+                "CIE 2015 10°: the same with the large-field (10°) observer, which sees colors across a wider part of the eye.\n" +
                 "With either 2015 observer, AutoCal gets the readings as that observer measures them, the way Calman and HCFR\n" +
                 "use them: its targets (D65, BT.709) are reached in that observer's numbers.\n" +
-                "Both need a recognised spectrometer, or a .ccss correction the meter accepts.");
+                "Both need a recognized spectrometer, or a .ccss correction the meter accepts.");
             _cmbObserver.SelectedIndexChanged += (s, e) =>
             {
                 if (!_loadingConfig) _replacedObserverNote = null;
@@ -625,11 +628,12 @@ namespace ArgyllSensorBridge
         private GroupBox BuildWhiteTargetSection()
         {
             var box = NewSection("White point", out var grid);
+            _whiteGrid = grid;
 
             _lblWhiteAbout = new Label
             {
                 Text = "AutoCal doesn't always hit its white point, and it misses by about the same amount every time. " +
-                       "Turn this on and run AutoCal once (a Color-only calibration is enough), then click Save correction " +
+                       "Turn this on and run AutoCal once (a Color-only calibration is enough), then click Save " +
                        "when it finishes. Every calibration after that is adjusted so it lands on the target.\n\n" +
                        "To aim for a different white, pick Custom and enter its x and y. Either way this moves the white " +
                        "for every Color Temp setting in the calibrated picture mode, not just a custom profile.",
@@ -747,7 +751,12 @@ namespace ArgyllSensorBridge
         private void RefreshWhiteStatus()
         {
             if (_lblWhiteStatus == null || _suppressWhiteEvents || _loadingConfig) return;
-            bool on = _chkWhite.Checked;
+            // Ambient measures the projector, not the screen's white. The picks stay as they are for the other modes.
+            bool ambient = GetComboValue(_cmbMode, "p") == "a";
+            foreach (Control c in _whiteGrid.Controls)
+                if (c != _lblWhiteStatus)
+                    c.Enabled = !ambient;
+            bool on = _chkWhite.Checked && !ambient;
             bool custom = _cmbWhiteTarget.SelectedIndex == 1;
             _cmbWhiteTarget.Enabled = on;
             _numWhiteX.Enabled = _numWhiteY.Enabled = on && custom;
@@ -768,15 +777,17 @@ namespace ArgyllSensorBridge
             _whiteActions.Visible = _whiteActionsSpacer.Visible = _btnWhiteReset.Visible || _btnWhiteRemeasure.Visible;
 
             string text;
-            if (!on)
+            if (ambient)
+                text = "Off in Ambient. Your settings are kept for Projector.";
+            else if (!on)
                 text = "Off.";
             else if (saved == null)
-                text = "Not set up yet: run AutoCal once and click Save correction when it finishes.";
+                text = "Not set up yet: run AutoCal once and click Save when it finishes.";
             else if (problem != null)
                 text = "The saved correction can't reach " + target + ". The next calibration measures a new one; " +
-                       "click Save correction when it finishes.";
+                       "click Save when it finishes.";
             else if (_whiteRemeasure)
-                text = "The next calibration measures the miss again; click Save correction when it finishes.";
+                text = "The next calibration measures the miss again; click Save when it finishes.";
             else
             {
                 text = "Ready. Correction measured " + saved.Updated + ".";
@@ -811,10 +822,8 @@ namespace ArgyllSensorBridge
         private void ResetWhiteCorrection()
         {
             var key = WhiteKey();
-            if (MessageBox.Show(this,
-                    "Delete the saved white correction?\n\n" +
-                    "The next calibration then runs as usual and measures the miss again.",
-                    "White Point", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            if (!Prompt.Confirm(this, "White Point", "Delete the saved white correction?",
+                    "The next calibration measures AutoCal's white again.", "Delete"))
                 return;
             try
             {
@@ -822,7 +831,7 @@ namespace ArgyllSensorBridge
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Couldn't delete it:\n" + ex.Message, "White Point", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Prompt.Tell(this, "White Point", "Couldn't delete the white correction", ex.Message, PromptIcon.Error);
             }
             RefreshWhiteStatus();
         }
@@ -951,7 +960,8 @@ namespace ArgyllSensorBridge
             var cfg = BuildConfig();
             if (!File.Exists(cfg.ResolveSpotreadPath()))
             {
-                MessageBox.Show(this, "spotread.exe not found at:\n" + cfg.ResolveSpotreadPath(), "ArgyllCMS Missing", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Prompt.Tell(this, "ArgyllCMS", "Can't find ArgyllCMS",
+                    "spotread.exe isn't at " + cfg.ResolveSpotreadPath() + ". Run the patcher again to reinstall it.", PromptIcon.Error);
                 return;
             }
 
@@ -964,6 +974,7 @@ namespace ArgyllSensorBridge
                 bool showedWhite = false;
                 string whyNoWhite = null;
                 SpotreadFallbacks learned = null;
+                string switchedMode = null;
                 string[] notes = new string[0];
                 await (_testTask = Task.Run(() =>
                 {
@@ -995,6 +1006,7 @@ namespace ArgyllSensorBridge
                             {
                                 _activeTestSession = null;
                                 learned = s.Fallbacks;
+                                switchedMode = s.SwitchedToMode;
                                 notes = s.AdjustmentNotes.ToArray();
                             }
                         }
@@ -1010,6 +1022,9 @@ namespace ArgyllSensorBridge
 
                 // Save AutoCal a failed start each time: set what spotread refused to what it accepted.
                 ApplyLearnedFallbacks(learned);
+                // The user switched modes to match the diffuser.
+                if (switchedMode != null)
+                    SelectComboValue(_cmbMode, switchedMode);
                 var noteText = notes.Length > 0
                     ? "\n" + string.Join("\n", notes) + (learned != null && learned.ChangesSettings ? " Settings updated to match." : "")
                     : "";
@@ -1025,7 +1040,7 @@ namespace ArgyllSensorBridge
                 else
                 {
                     SetStatus("Test reading failed." + noteText, Color.Firebrick);
-                    MessageBox.Show(this, "Meter test failed:\n\n" + err, "ArgyllCMS Test", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    Prompt.Tell(this, "Test Reading", "The test reading failed", ArgyllBridge.Shorten(err, 600), PromptIcon.Warning);
                 }
             }
             catch (Exception ex)
@@ -1057,11 +1072,22 @@ namespace ArgyllSensorBridge
 
         private void BtnOk_Click(object sender, EventArgs e)
         {
+            // Calibration Type can only be changed from AutoCal's main menu, so it's settled by now.
+            if (GetComboValue(_cmbMode, "p") == "a" && SpotreadSession.AutoCalRunsColorStage())
+            {
+                if (!Prompt.Confirm(this, "Reading Mode", "Ambient can't calibrate Color",
+                        "Switch to Projector to measure the screen. To use Ambient, set Calibration Type to Gamma in " +
+                        "AutoCal's Settings first.", "Switch to Projector", PromptIcon.Warning))
+                    return;
+                SelectComboValue(_cmbMode, "p");
+            }
+
             var cfg = BuildConfig();
             var spotread = cfg.ResolveSpotreadPath();
             if (!File.Exists(spotread))
             {
-                MessageBox.Show(this, "ArgyllCMS spotread.exe was not found at:\n" + spotread + "\n\nPlease re-run JVC AutoCal Betterer Patch to download ArgyllCMS.", "ArgyllCMS Missing", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Prompt.Tell(this, "ArgyllCMS", "Can't find ArgyllCMS",
+                    "spotread.exe isn't at " + spotread + ". Run the patcher again to reinstall it.", PromptIcon.Error);
                 return;
             }
             // Only a correction the picked meter will be given must exist. A spectrometer (or a Klein with a .ccss)
@@ -1069,7 +1095,8 @@ namespace ArgyllSensorBridge
             var corr = cfg.ResolveCorrectionPath();
             if (MeterKinds.UsesCorrection(CurrentMeterKind(), corr) && !File.Exists(corr))
             {
-                MessageBox.Show(this, "The selected correction file does not exist:\n" + corr, "Invalid Correction File", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Prompt.Tell(this, "Correction", "Can't find the selected correction",
+                    "It isn't at " + corr + ". Pick another one.", PromptIcon.Warning);
                 return;
             }
 

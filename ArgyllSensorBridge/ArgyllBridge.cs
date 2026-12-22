@@ -219,8 +219,7 @@ namespace ArgyllSensorBridge
             }
             catch (Exception ex)
             {
-                MessageBox.Show(selectItemForm, "Error starting ArgyllCMS workflow:\n" + ex.Message,
-                    "ArgyllCMS Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Prompt.Tell(selectItemForm, "ArgyllCMS", "Couldn't open the ArgyllCMS meter setup", ex.Message, PromptIcon.Error);
                 if (clickFlagField != null) clickFlagField.SetValue(selectItemForm, false);
             }
             finally
@@ -413,25 +412,26 @@ namespace ArgyllSensorBridge
         /// <summary>
         /// What the user should know before calibrating with this session: options spotread refused or couldn't use
         /// (a correction, the CIE 2015 observer, projector mode), and AutoCal's own reference-meter correction, which
-        /// AutoCal 14 also applies to ArgyllCMS readings. Null when there is nothing to say.
+        /// AutoCal 14 also applies to ArgyllCMS readings. Empty when there is nothing to say.
         /// </summary>
-        private static string ConnectWarning(SpotreadSession session)
+        private static System.Collections.Generic.List<string> ConnectWarning(SpotreadSession session)
         {
             // Only what changes the calibration: projector mode falling back to Display mode (the same readings) and
-            // trying the observer's older name (a refusal there adds its own note) aren't worth stopping for.
+            // trying the observer's older name (a refusal there adds its own note) aren't worth stopping for, and the
+            // user just picked any mode switch.
             var lines = new System.Collections.Generic.List<string>();
             foreach (var note in session.AdjustmentNotes)
-                if (note != SpotreadFallbacks.DisplayModeNote && note != SpotreadFallbacks.OldObserverNameNote)
+                if (note != SpotreadFallbacks.DisplayModeNote && note != SpotreadFallbacks.OldObserverNameNote &&
+                    !note.StartsWith(SpotreadSession.ModeSwitchNotePrefix, StringComparison.Ordinal))
                     lines.Add(note);
             try
             {
                 if (ReadAutoCalField("refmeter_Enabled") is bool refMeter && refMeter)
-                    lines.Add("AutoCal's Reference Meter Emulating correction is on, and AutoCal applies it to ArgyllCMS " +
-                              "readings too, on top of any .ccss/.ccmx correction picked here. Keep it on only if it was " +
-                              "made with this meter and correction.");
+                    lines.Add("Reference Meter Emulating is on. AutoCal applies it on top of your correction, so only keep " +
+                              "it on if it was made with this meter and correction.");
             }
             catch { }
-            return lines.Count == 0 ? null : string.Join("\n\n", lines);
+            return lines;
         }
 
         public static int OpenDevice()
@@ -439,43 +439,86 @@ namespace ArgyllSensorBridge
             // Force-stop any lingering session before acquiring lock so UI never stalls
             _session?.ForceStop();
             string warning;
+            System.Collections.Generic.List<string> items;
+            SpotreadSession session;
+            bool inPosition;
+            string positionError;
 
-            lock (Sync)
+            // The check takes a reading, which is slow in the dark (25 s on a black screen with an i1Display Pro), and
+            // AutoCal's window can't respond meanwhile.
+            using (Prompt.Busy("Connecting", "Checking the meter", "This can take about 30 seconds in the dark."))
             {
-                CloseInternal();
-                var cfg = _activeConfig;
-                if (cfg == null || !cfg.Enabled)
-                    return -1;
-
-                var session = new SpotreadSession(cfg);
-                if (!session.Start())
+                lock (Sync)
                 {
-                    var err = session.LastError;
-                    session.Dispose();
-                    MessageBox.Show(
-                        "ArgyllCMS failed to connect to the meter:\n\n" + err,
-                        "ArgyllCMS Connection Error",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
-                    return -1;
+                    CloseInternal();
+                    var cfg = _activeConfig;
+                    if (cfg == null || !cfg.Enabled)
+                        return -1;
+
+                    session = new SpotreadSession(cfg);
+                    if (!session.Start())
+                    {
+                        var err = session.LastError;
+                        session.Dispose();
+                        TellNotConnected(err);
+                        return -1;
+                    }
+
+                    _session = session;
+                    _lastReading = null;
+                    _hasPendingReading = false;
+                    ObserverColourTemp.NoteSession(session.Observer2015);
                 }
 
-                _session = session;
-                _lastReading = null;
-                _hasPendingReading = false;
-                ObserverColourTemp.NoteSession(session.Observer2015);
-                warning = ConnectWarning(session);
-                if (warning == null || warning == _lastConnectWarning)
+                // Catch a diffuser in the wrong place now, not partway into the calibration.
+                inPosition = session.CheckPosition(out positionError);
+            }
+            SaveModeSwitch(session);
+            if (!inPosition)
+            {
+                CloseDevice();
+                if (positionError != null)
+                    TellNotConnected(positionError);
+                return -1;
+            }
+
+            bool ambient;
+            lock (Sync)
+            {
+                // Ambient with Color never gets here: the ArgyllCMS window doesn't connect with it.
+                ambient = string.Equals((_activeConfig?.MeasureMode ?? "").Trim(), "a", StringComparison.OrdinalIgnoreCase);
+                items = ConnectWarning(session);
+                warning = (ambient ? SpotreadSession.AmbientAimInstruction + "\n" : "") + string.Join("\n", items);
+                if (warning.Length == 0)
+                    _lastConnectWarning = null;
+                if (warning.Length == 0 || warning == _lastConnectWarning)
                     return 0;
                 _lastConnectWarning = warning;
             }
 
             // Asked outside the lock, so nothing else waits on the user. Without this, a dropped correction or
             // observer would only show in the log, and the whole calibration would run without it.
-            if (SpotreadSession.TopmostPrompt(
-                    "The meter is connected. Before you calibrate:\n\n" + warning +
-                    "\n\nCalibrate with these settings? Click Cancel to disconnect and change them in the ArgyllCMS settings.",
-                    "ArgyllCMS Meter Settings", warning: true))
+            // One note: its first sentence (the problem) is the main instruction, the rest goes below it.
+            // Several: a summary line, then each note in full. In Ambient, where to put the meter comes first.
+            string instruction, details;
+            if (ambient)
+            {
+                instruction = SpotreadSession.AmbientAimInstruction;
+                bool gamma = false;
+                try { gamma = ReadAutoCalField("swGamma") is bool g && g; } catch { }
+                details = SpotreadSession.AmbientAimDetails(session.PositionConfirmed, gamma);
+                if (items.Count > 0)
+                    details += "\n\nAlso:\n\n" + string.Join("\n\n", items.ConvertAll(i => "\u2022 " + i));
+            }
+            else if (items.Count == 1)
+                SplitNote(items[0], out instruction, out details);
+            else
+            {
+                instruction = "Some settings won't work as picked";
+                details = string.Join("\n\n", items.ConvertAll(i => "\u2022 " + i));
+            }
+            if (Prompt.Show(null, "Meter Connected", instruction, details,
+                    items.Count == 0 ? PromptIcon.None : PromptIcon.Warning, 0, "Continue", "Disconnect") == 0)
                 return 0;
             lock (Sync)
             {
@@ -483,6 +526,27 @@ namespace ArgyllSensorBridge
             }
             CloseDevice();
             return -1;
+        }
+
+        private static void TellNotConnected(string err) =>
+            Prompt.Tell(null, "Meter Not Connected", "Couldn't connect to the meter",
+                "Check that it's plugged in and that no other program, like HCFR or DisplayCAL, is using it." +
+                (string.IsNullOrWhiteSpace(err) ? "" : "\n\nArgyllCMS said: " + Shorten(err, 600)),
+                PromptIcon.Error);
+
+        /// <summary>The first <paramref name="max"/> characters of a long error, for a dialog.</summary>
+        internal static string Shorten(string text, int max)
+        {
+            text = (text ?? "").Trim();
+            return text.Length <= max ? text : text.Substring(0, max).TrimEnd() + "...";
+        }
+
+        /// <summary>Splits "The problem. What to do." into its first sentence, without the period, and the rest.</summary>
+        internal static void SplitNote(string note, out string first, out string rest)
+        {
+            int i = note.IndexOf(". ", StringComparison.Ordinal);
+            first = (i < 0 ? note : note.Substring(0, i)).TrimEnd('.');
+            rest = i < 0 ? null : note.Substring(i + 2).Trim();
         }
 
         public static int CloseDevice()
@@ -506,7 +570,9 @@ namespace ArgyllSensorBridge
                 if (session == null)
                     return -1;
 
-                if (!session.TakeReading(out var reading))
+                bool ok = session.TakeReading(out var reading);
+                SaveModeSwitch(session);
+                if (!ok)
                 {
                     _hasPendingReading = false;
                     return -1;
@@ -526,7 +592,10 @@ namespace ArgyllSensorBridge
                 if (!_hasPendingReading)
                 {
                     var session = _session;
-                    if (session == null || !session.TakeReading(out _lastReading))
+                    bool ok = session != null && session.TakeReading(out _lastReading);
+                    if (session != null)
+                        SaveModeSwitch(session);
+                    if (!ok)
                     {
                         x = -1;
                         y = -1;
@@ -543,6 +612,22 @@ namespace ArgyllSensorBridge
                 // only); its log sweeps, and everything outside a calibration, get the real readings.
                 WhiteTarget.OnReading(ref x, ref y, ref z);
                 return 0;
+            }
+        }
+
+        /// <summary>Saves the reading mode if the session switched it to match the diffuser.</summary>
+        private static void SaveModeSwitch(SpotreadSession session)
+        {
+            var mode = session.TakeModeSwitch();
+            if (mode == null) return;
+            try
+            {
+                _activeConfig?.SaveUserConfig();
+                WhiteTarget.Log("Reading mode switched to " + SpotreadSession.ModeName(mode) + " and saved.");
+            }
+            catch (Exception ex)
+            {
+                WhiteTarget.Log("Reading mode switched to " + SpotreadSession.ModeName(mode) + " but couldn't be saved: " + ex.Message);
             }
         }
 

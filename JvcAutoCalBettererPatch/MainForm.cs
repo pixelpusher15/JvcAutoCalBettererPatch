@@ -7,6 +7,7 @@ using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using ArgyllSensorBridge;
 
 namespace JvcAutoCalBettererPatch
 {
@@ -542,17 +543,16 @@ namespace JvcAutoCalBettererPatch
             var dir = _cmbAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
-                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 or 13 v1.20 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Prompt.Tell(this, "AutoCal Folder", "Pick an AutoCal 14 v2.0 or 13 v1.20 folder");
                 return;
             }
             // Elevate first: an elevated patcher can also close an AutoCal or spotread running as Administrator.
             if (!EnsureWritableOrElevate(dir)) return;
             if (!EnsureAutoCalClosed()) return;
             if (File.Exists(Path.Combine(GetTargetArgyllDir(), "spotread.exe")) &&
-                MessageBox.Show(this,
-                    "This replaces the ArgyllCMS in the AutoCal folder with ArgyllCMS 3.5.0, the release this patcher was tested " +
-                    "with, even if the one there is newer.\n\nReinstall ArgyllCMS 3.5.0?",
-                    "Reinstall ArgyllCMS", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+                !Prompt.Confirm(this, "ArgyllCMS", "Reinstall ArgyllCMS 3.5.0?",
+                    "This replaces the ArgyllCMS in the AutoCal folder, even if that one is newer. 3.5.0 is the version " +
+                    "this patcher was tested with.", "Reinstall"))
                 return;
 
             SetBusy(true);
@@ -570,7 +570,7 @@ namespace JvcAutoCalBettererPatch
             catch (Exception ex)
             {
                 Log("[ERROR] ArgyllCMS download failed: " + ex.Message);
-                MessageBox.Show(this, "Failed to download ArgyllCMS:\n" + ex.Message, "Download Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Prompt.Tell(this, "ArgyllCMS", "Couldn't download ArgyllCMS", ex.Message, PromptIcon.Error);
             }
             finally
             {
@@ -584,7 +584,7 @@ namespace JvcAutoCalBettererPatch
             var dir = _cmbAutoCalDir.Text.Trim();
             if (!AutoCalPatcher.IsValidAutoCalDir(dir))
             {
-                MessageBox.Show(this, "Please select a valid AutoCal 14 v2.0 or 13 v1.20 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Prompt.Tell(this, "AutoCal Folder", "Pick an AutoCal 14 v2.0 or 13 v1.20 folder");
                 return;
             }
             // Elevate first: an elevated patcher can also close an AutoCal or spotread running as Administrator.
@@ -627,27 +627,28 @@ namespace JvcAutoCalBettererPatch
                     Log("PATCH COMPLETE!");
 
                     var target = AutoCalTarget.Detect(dir);
-                    string msg = "JVC " + (target?.Name ?? "AutoCal") + " has been patched successfully!\n\nNext steps inside AutoCal:";
+                    var steps = new System.Collections.Generic.List<string>();
                     if (options.EnableArgyllCms)
-                        msg += "\n• On the Sensor screen, click the new 'ArgyllCMS' button to pick your meter, mode, and .ccss/.ccmx correction.";
+                        steps.Add("On Select the Sensor, click ArgyllCMS to pick your meter and correction.");
                     if (options.EnableScorpioWindows)
-                        msg += target == AutoCalTarget.V13
-                            ? "\n• On the Install the Sensor screen (NZ7/NZ8/NZ9), choose the window size: 10% (default), 25% or 100%. Aim the meter at the window shown."
-                            : "\n• On the Placement screen, choose your window size (defaults to 10%).";
-
-                    msg += "\n\nLaunch AutoCal now?";
-                    launchAfter = MessageBox.Show(this, msg, "Patch Succeeded", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes;
+                        steps.Add(target == AutoCalTarget.V13
+                            ? "On Install the Sensor, pick 10% (the default), 25% or 100%, and aim the meter at the window shown."
+                            : "On Install the Sensor, pick the window size. It defaults to 10%.");
+                    var details = (target?.Name ?? "AutoCal") + " is patched." +
+                        (steps.Count == 0 ? "" : " In AutoCal:\n\n" + string.Join("\n", steps.ConvertAll(s => "\u2022 " + s)));
+                    launchAfter = Prompt.Show(this, "Patch Applied", "Launch AutoCal now?", details, PromptIcon.None,
+                        0, "Launch AutoCal", "Not Now") == 0;
                 }
                 else
                 {
                     Log("[ERROR] " + report.Error);
-                    MessageBox.Show(this, "Patch failed:\n\n" + report.Error, "Patch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    Prompt.Tell(this, "Patch", "Couldn't patch AutoCal", report.Error, PromptIcon.Error);
                 }
             }
             catch (Exception ex)
             {
                 Log("[ERROR] " + ex.Message);
-                MessageBox.Show(this, "Patch failed:\n\n" + ex.Message, "Patch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Prompt.Tell(this, "Patch", "Couldn't patch AutoCal", ex.Message, PromptIcon.Error);
             }
             finally
             {
@@ -667,10 +668,9 @@ namespace JvcAutoCalBettererPatch
             if (!EnsureWritableOrElevate(dir)) return;
             if (!EnsureAutoCalClosed()) return;
 
-            var confirm = MessageBox.Show(this,
-                "Restore the original, unpatched AutoCal files from the .orig backups?",
-                "Confirm Restore", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (confirm != DialogResult.Yes) return;
+            if (!Prompt.Confirm(this, "Restore", "Restore the original AutoCal files?",
+                    "This puts back the unpatched files from the .orig backups.", "Restore"))
+                return;
 
             var report = AutoCalPatcher.RestoreOriginals(dir);
             foreach (var s in report.Steps) Log("[OK] " + s);
@@ -678,12 +678,12 @@ namespace JvcAutoCalBettererPatch
             RefreshDirStatus(); // also after a failure: some files may already have been put back
             if (report.Success)
             {
-                MessageBox.Show(this, "The original AutoCal files have been restored.", "Restore Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Prompt.Tell(this, "Restore", "The original AutoCal files are back", null, PromptIcon.Information);
             }
             else
             {
                 Log("[ERROR] " + report.Error);
-                MessageBox.Show(this, "Restore failed:\n" + report.Error, "Restore Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Prompt.Tell(this, "Restore", "Couldn't restore AutoCal", report.Error, PromptIcon.Error);
             }
         }
 
@@ -703,12 +703,12 @@ namespace JvcAutoCalBettererPatch
                         // Still starting up counts as open: its window may simply not be shown yet.
                         if (!AutoCalProcesses.IsHidden(p) || AutoCalProcesses.IsStarting(p))
                         {
-                            MessageBox.Show(this, "Please close AutoCal (Projector Calibration Software) before modifying its files.",
-                                "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            Prompt.Tell(this, "AutoCal Is Open", "Close AutoCal first",
+                                "The patcher can't change AutoCal's files while it's open.");
                             return false;
                         }
                     }
-                    if (!CloseHiddenAutoCal(autocal, "continue"))
+                    if (!CloseHiddenAutoCal(autocal))
                         return false;
                 }
             }
@@ -722,13 +722,10 @@ namespace JvcAutoCalBettererPatch
             {
                 if (spotread.Length > 0)
                 {
-                    var answer = MessageBox.Show(this,
-                        "spotread.exe (the ArgyllCMS meter reader) is still running, most likely left over from AutoCal. " +
-                        "It must be stopped before AutoCal's files can be changed.\n\n" +
-                        "If another calibration program (DisplayCAL, HCFR) is using your meter right now, click No and close that first.\n\n" +
-                        "End spotread.exe now?",
-                        "spotread Running", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                    if (answer != DialogResult.Yes)
+                    if (!Prompt.Confirm(this, "spotread Is Running", "End spotread.exe?",
+                            "It's the ArgyllCMS meter reader, probably left over from AutoCal, and it has to stop before the " +
+                            "patcher can change AutoCal's files. If HCFR or DisplayCAL is using your meter right now, close that first.",
+                            "End spotread"))
                         return false;
                     bool allEnded = true;
                     foreach (var p in spotread)
@@ -736,10 +733,9 @@ namespace JvcAutoCalBettererPatch
                     if (!allEnded)
                     {
                         Log("Could not end spotread.exe.");
-                        MessageBox.Show(this,
-                            "spotread.exe could not be ended" + (IsAdministrator() ? "." : ": it may be running as Administrator.") +
-                            "\n\nEnd it in Task Manager (Details tab, spotread.exe, End task), then try again.",
-                            "spotread Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        Prompt.Tell(this, "spotread Is Running", "Couldn't end spotread.exe",
+                            (IsAdministrator() ? "" : "It may be running as Administrator. ") +
+                            "End it in Task Manager (Details tab, spotread.exe, End task), then try again.");
                         return false;
                     }
                     Log("Ended leftover spotread.exe.");
@@ -753,33 +749,29 @@ namespace JvcAutoCalBettererPatch
             var stillRunning = AutoCalPatcher.CheckRunningProcesses();
             if (stillRunning != null)
             {
-                MessageBox.Show(this, stillRunning, "AutoCal Running", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Prompt.Tell(this, "Still Running", stillRunning,
+                    "The patcher can't change AutoCal's files while it's running.");
                 return false;
             }
             return true;
         }
 
         /// <summary>Offers to close AutoCal instances that have no window; graceful first, force only if the user agrees.</summary>
-        private bool CloseHiddenAutoCal(Process[] hidden, string thenWhat)
+        private bool CloseHiddenAutoCal(Process[] hidden)
         {
             if (hidden.Any(p => !AutoCalProcesses.CanControl(p)))
             {
-                MessageBox.Show(this,
-                    "AutoCal is still running in the background with no window, " +
+                Prompt.Tell(this, "AutoCal Is Running", "Can't close AutoCal",
+                    "It's running in the background " +
                     (IsAdministrator() ? "under another Windows account" : "as Administrator") +
-                    ", so this patcher can't close it.\n\n" +
-                    "End it in Task Manager (Details tab, \"Projector Calibration Software\", End task)" +
-                    (IsAdministrator() ? "" : ", or run this patcher as Administrator") + ", then try again.",
-                    "AutoCal Running in the Background", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ". End it in Task Manager (Details tab, Projector Calibration Software, End task)" +
+                    (IsAdministrator() ? "" : ", or run this patcher as Administrator") + ", then try again.");
                 return false;
             }
 
-            var answer = MessageBox.Show(this,
-                "AutoCal is still running in the background with no window. This happens when an AutoCal screen is closed " +
-                "with its X button instead of AutoCal's own back arrow.\n\n" +
-                "Close it now and " + thenWhat + "?",
-                "AutoCal Running in the Background", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (answer != DialogResult.Yes)
+            if (!Prompt.Confirm(this, "AutoCal Is Running", "Close the AutoCal running in the background?",
+                    "It has no window. This happens when an AutoCal screen is closed with its X button instead of " +
+                    "AutoCal's back arrow.", "Close AutoCal"))
                 return false;
 
             foreach (var p in hidden)
@@ -789,10 +781,10 @@ namespace JvcAutoCalBettererPatch
                     Log("Closed AutoCal that was running in the background.");
                     continue;
                 }
-                var force = MessageBox.Show(this,
-                    "AutoCal didn't close on its own.\n\nForce it to quit? Any settings changed in that AutoCal session may not be saved.",
-                    "AutoCal Not Responding", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                if (force != DialogResult.Yes || !AutoCalProcesses.ForceQuit(p, 5000))
+                bool force = Prompt.Confirm(this, "AutoCal Not Responding", "Force AutoCal to quit?",
+                    "It didn't close on its own. Settings changed in that AutoCal session may not be saved.", "Force Quit",
+                    PromptIcon.Warning);
+                if (!force || !AutoCalProcesses.ForceQuit(p, 5000))
                 {
                     Log("AutoCal is still running.");
                     return false;
@@ -810,7 +802,7 @@ namespace JvcAutoCalBettererPatch
             var exe = Path.Combine(dir, (target ?? AutoCalTarget.V14).ExeName);
             if (!File.Exists(exe))
             {
-                MessageBox.Show(this, "AutoCal was not found at:\n" + exe, "Launch AutoCal", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                Prompt.Tell(this, "Launch AutoCal", "Can't find AutoCal", "It isn't at " + exe + ".");
                 return;
             }
             // Through Explorer, AutoCal's process appears a moment after the launch: don't start a second one.
@@ -836,7 +828,7 @@ namespace JvcAutoCalBettererPatch
                         return;
                     }
                     // Only a windowless leftover: close it so a fresh AutoCal can start.
-                    if (!CloseHiddenAutoCal(running, "start a fresh one"))
+                    if (!CloseHiddenAutoCal(running))
                         return;
                 }
             }
@@ -865,7 +857,7 @@ namespace JvcAutoCalBettererPatch
             catch (Exception ex)
             {
                 Log("[ERROR] Could not launch AutoCal: " + ex.Message);
-                MessageBox.Show(this, "Could not launch AutoCal:\n" + ex.Message, "Launch AutoCal", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Prompt.Tell(this, "Launch AutoCal", "Couldn't launch AutoCal", ex.Message, PromptIcon.Error);
             }
         }
 
@@ -874,13 +866,9 @@ namespace JvcAutoCalBettererPatch
             if (CanWriteToDirectory(dir))
                 return true;
 
-            var ask = MessageBox.Show(this,
-                "Modifying files in:\n" + dir + "\nrequires Administrator privileges.\n\nRelaunch JVC AutoCal Betterer Patch as Administrator?",
-                "Administrator Privileges Required",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
-
-            if (ask != DialogResult.Yes)
+            if (!Prompt.Confirm(this, "Administrator Rights", "Changing AutoCal needs Administrator rights",
+                    "Windows will ask for permission, then the patcher will close and reopen. Click the same button again " +
+                    "when it does.", "Continue as Administrator"))
                 return false;
 
             try
