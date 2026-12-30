@@ -72,16 +72,17 @@ namespace AutoCalWindowMask
                     var values = ValuesFor(_percent);
                     if (values == FullScreen)
                     {
-                        if (_windowOn)
-                            Write(owner, FullScreen);
-                        _windowOn = false;
+                        if (!_windowOn || Write(owner, FullScreen))
+                            _windowOn = false;
                         return;
                     }
 
                     // Marked on before writing: AutoCal aborts the calibration thread on Stop/Retry/close, and an
                     // abort mid-write must still leave Clear knowing the projector may show a window.
                     _windowOn = true;
-                    Write(owner, values);
+                    // Half a window would stay for a whole stage, so a lost answer gets one more try.
+                    if (!Write(owner, values))
+                        Write(owner, values);
                 }
             }
             catch
@@ -99,15 +100,22 @@ namespace AutoCalWindowMask
 
                 lock (Sync)
                 {
-                    if (!_windowOn)
-                        return;
-                    Write(owner, FullScreen);
-                    _windowOn = false;
+                    // Still on when an answer got lost, so that the next call tries again.
+                    if (_windowOn && Write(owner, FullScreen))
+                        _windowOn = false;
                 }
             }
             catch
             {
             }
+        }
+
+        /// <summary>Full screen, whatever is up now: after a crash nobody knows.</summary>
+        public static void Reset(object owner)
+        {
+            lock (Sync)
+                _windowOn = true;
+            Clear(owner);
         }
 
         private static byte[] ValuesFor(int percent)
@@ -120,25 +128,36 @@ namespace AutoCalWindowMask
             }
         }
 
-        private static void Write(object owner, byte[] values)
+        /// <returns>False when the projector didn't answer.</returns>
+        private static bool Write(object owner, byte[] values)
         {
             var mainCtrl = GetMainCtrl(owner);
             if (mainCtrl == null)
-                return;
+                return false;
 
             var setRegister = mainCtrl.GetType().GetMethod(
                 "setDDRegister_leo3", AnyMember, null,
                 new[] { typeof(byte), typeof(int), typeof(byte), typeof(bool) }, null);
             if (setRegister == null)
-                return;
+                return false;
 
             WaitForReplyInFlight(mainCtrl.GetType());
 
+            // AutoCal notes an unanswered command here (0 is none). One from before says nothing about these, and the next
+            // answered command would reset it anyway.
+            var state = mainCtrl.GetType().GetField("process_type", AnyMember);
+            if (state != null)
+                state.SetValue(mainCtrl, Enum.ToObject(state.FieldType, 0));
             for (int i = 0; i < values.Length; i++)
+            {
                 setRegister.Invoke(mainCtrl, new object[] { (byte)0, FirstRegister + i, values[i], true });
+                if (state != null && Convert.ToInt32(state.GetValue(mainCtrl)) != 0)
+                    return false;
+            }
 
             // AutoCal 14 waits this long after changing the mask before it measures.
             Thread.Sleep(200);
+            return true;
         }
 
         /// <summary>

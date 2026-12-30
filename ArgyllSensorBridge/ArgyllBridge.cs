@@ -313,6 +313,7 @@ namespace ArgyllSensorBridge
 
         public static bool PromptSettings(IWin32Window owner)
         {
+            ResultFix.FinishBrokenOff(owner);
             var current = ArgyllConfig.Load();
             current.Enabled = true;
             using (var dlg = new ArgyllSettingsDialog(current))
@@ -410,6 +411,35 @@ namespace ArgyllSensorBridge
             return null;
         }
 
+        /// <summary>A picture setting AutoCal read from the projector (AppControl.osdName: colorTemp, colorProfile...), or "".</summary>
+        internal static string PictureSetting(string name)
+        {
+            try
+            {
+                var osd = ReadAutoCalField("osdName");
+                var field = osd?.GetType().GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                return ((field?.GetValue(osd) as string) ?? "").Trim();
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        /// <summary>Adds a line to the bridge's log, unless logging is off.</summary>
+        internal static void Log(string message)
+        {
+            if (_activeConfig != null && !_activeConfig.EnableLog) return;
+            try
+            {
+                var dir = ArgyllConfig.GetUserDataDir();
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, "argyll_bridge.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
+            }
+            catch { }
+        }
+
         /// <summary>
         /// What the user should know before calibrating with this session: options spotread refused or couldn't use
         /// (a correction, the CIE 2015 observer, projector mode), and AutoCal's own reference-meter correction, which
@@ -464,7 +494,7 @@ namespace ArgyllSensorBridge
                         session.Dispose();
                         if (!File.Exists(spotread))
                             TellNoArgyll(null, spotread);
-                        else if (!session.CalibrationCanceled)
+                        else if (!session.CalibrationCanceled && !TellLocked(null, err, cfg))
                             TellNotConnected(err);
                         return -1;
                     }
@@ -538,6 +568,26 @@ namespace ArgyllSensorBridge
         internal static void TellNoArgyll(IWin32Window owner, string spotread) =>
             Prompt.Tell(owner, "ArgyllCMS", "Can't find ArgyllCMS",
                 "spotread.exe isn't at " + spotread + ". Run the patcher again to reinstall it.", PromptIcon.Error);
+
+        /// <summary>
+        /// If <paramref name="err"/> says the meter is locked to other software, says what to do about it and returns true.
+        /// </summary>
+        internal static bool TellLocked(IWin32Window owner, string err, ArgyllConfig cfg)
+        {
+            // ArgyllCMS: "Don't know unlock code for device", "Failed to find correct unlock code", "Wrong unlock code",
+            // "Instrument is an unknown OEM version".
+            err = err ?? "";
+            if (err.IndexOf("unlock code", StringComparison.OrdinalIgnoreCase) < 0 &&
+                err.IndexOf("unknown OEM version", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+
+            bool tried = !string.IsNullOrWhiteSpace(cfg?.UnlockCode);
+            Prompt.Tell(owner, "Meter Is Locked",
+                tried ? "The unlock code didn't work" : "This meter needs an unlock code",
+                (tried ? "Check it" : "Enter it") + " under Show more options in ArgyllCMS Meter Setup.",
+                PromptIcon.Warning);
+            return true;
+        }
 
         private static void TellNotConnected(string err) =>
             Prompt.Tell(null, "Meter Not Connected", "Couldn't connect to the meter",
@@ -619,10 +669,26 @@ namespace ArgyllSensorBridge
                 x = _lastReading.X;
                 y = _lastReading.Y;
                 z = _lastReading.Z;
-                // During a calibration AutoCal may get these through the white correction (gamma and colour stages
-                // only); its log sweeps, and everything outside a calibration, get the real readings.
-                WhiteTarget.OnReading(ref x, ref y, ref z);
+                ResultFix.OnReading(x, y, z);
                 return 0;
+            }
+        }
+
+        /// <summary>Closes any question the meter is waiting on. No lock: the reading that waits for the answer holds it.</summary>
+        internal static void DismissMeterPrompts() => _session?.DismissPrompts();
+
+        /// <summary>
+        /// A reading for the bridge's own use, which AutoCal never sees. Throws if the meter doesn't give one.
+        /// </summary>
+        internal static double[] TakeOwnReading()
+        {
+            lock (Sync)
+            {
+                var session = _session ?? throw new InvalidOperationException("the meter isn't connected");
+                if (!session.TakeReading(out var r))
+                    throw new InvalidOperationException("the meter didn't give a reading" +
+                        (string.IsNullOrWhiteSpace(session.LastError) ? "" : " (" + session.LastError.Trim().TrimEnd('.') + ")"));
+                return new[] { r.X, r.Y, r.Z };
             }
         }
 
@@ -634,11 +700,11 @@ namespace ArgyllSensorBridge
             try
             {
                 _activeConfig?.SaveUserConfig();
-                WhiteTarget.Log("Reading mode switched to " + SpotreadSession.ModeName(mode) + " and saved.");
+                Log("Reading mode switched to " + SpotreadSession.ModeName(mode) + " and saved.");
             }
             catch (Exception ex)
             {
-                WhiteTarget.Log("Reading mode switched to " + SpotreadSession.ModeName(mode) + " but couldn't be saved: " + ex.Message);
+                Log("Reading mode switched to " + SpotreadSession.ModeName(mode) + " but couldn't be saved: " + ex.Message);
             }
         }
 
