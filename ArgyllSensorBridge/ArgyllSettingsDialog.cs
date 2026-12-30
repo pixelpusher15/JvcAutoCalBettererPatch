@@ -647,7 +647,7 @@ namespace ArgyllSensorBridge
             var about = new Label
             {
                 Text = "AutoCal doesn't check its finished result against the targets. These steps measure it, correct " +
-                       "what's off, and measure again. For NZ projectors, only tested on the NZ500 so far. Calibrate in SDR; HDR uses " +
+                       "what's off, and measure again. Calibrate in SDR; HDR uses " +
                        "the same result. To correct colors, use Color Profile BT.709 and Color Temp 6500K.",
                 AutoSize = true,
                 MaximumSize = new Size(LabelWidth + FieldWidth + SideWidth, 0),
@@ -670,8 +670,8 @@ namespace ArgyllSensorBridge
             AddRow(grid, "Laser levels", _chkAllLevels);
             var levels = new Label
             {
-                Text = "For Dynamic Control, which dims the laser, or if you watch at more than one LD Power. " +
-                       "Adds about 35 minutes if you calibrate below LD Power 100.",
+                Text = "AutoCal sets the greys only for the LD Power you calibrate at. This measures the other laser levels too, and " +
+                       "the picture has to settle at each one, so it takes longer: about 35 minutes if you calibrate below LD Power 100.",
                 AutoSize = true,
                 MaximumSize = new Size(FieldWidth + 100, 0),
                 ForeColor = Color.DimGray,

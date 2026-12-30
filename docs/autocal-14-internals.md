@@ -165,6 +165,6 @@ Eight sweeps of 1-90% grey with six different sets of gamma tables, over 7 hours
 - How well the corrections work on anything but the NZ500. See "The other models" above.
 - **The lowest laser level (1.0 A).** Is it really what Dynamic Control uses? Reading the matrix in use with Dynamic Control on and a dark picture would tell. While the laser dims, greys follow the one gamma curve and nothing ever settles, so the gain from correcting it is limited.
 - Where between LD Power 67 and 100 the blend stops stretching.
-- Near black, the grey correction makes up for the straight line in section 3a, which was only measured at gamma 2.4 in SDR. If HDR or another gamma is decoded differently there, the darkest shadows (under about 3% grey) could come out too dark.
+- Near black, the grey correction makes up for the straight line in section 3a, which was only fitted at gamma 2.4 in SDR. (Measured in HDR10 on Dec 30, Static, LD Power 100: 0.2 to 5 nits asked for came out 10 to 16% above an even scale from 100 nits, much like the dark greys in SDR, so not too dark.) If HDR or another gamma is decoded differently there, the darkest shadows (under about 3% grey) could come out too dark.
 - Color balance below 2% grey is still off (red most), and only brightness is corrected there.
 - Where blue's ceiling is (High Bright / 9300K) and how much light a High Bright-based calibration would gain.

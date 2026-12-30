@@ -1,6 +1,6 @@
 # NZ500: color and grey corrections after AutoCal
 
-Status: **ready for a test version** (Dec 22-29, 2026). Tested on the NZ500 only. Still open: see [Not tested yet](#not-tested-yet). Background: [docs/autocal-14-internals.md](../docs/autocal-14-internals.md). Earlier runs: [nz500-before-after.md](nz500-before-after.md).
+Status: **released as v1.2.0** (Dec 22-30, 2026). Tested on the NZ500 only. Still open: see [Not tested yet](#not-tested-yet). Background: [docs/autocal-14-internals.md](../docs/autocal-14-internals.md). Earlier runs: [nz500-before-after.md](nz500-before-after.md).
 
 Setup for everything here: Natural, BT.709, 6500K, gamma 2.4, LD Power 100, aperture 0, dynamic off, i1 Display Pro with the NZ500 Laser 100 correction, CIE 1931, **10% window**. HCFR 4.3 over HDMI from a PGenerator.
 
@@ -580,15 +580,36 @@ Left without SAVE at 10:02 PM. Read again at 100 afterward: white and the main c
 
 Readings, log and script: `nz500-corrections-work/run1229-shared`.
 
+## Saved with the release code (Dec 30, 11:15 AM-12:13 PM, Speed, Reflect to All, laser 100, aperture 0)
+
+First calibration with the code of v1.2.0 (commit `b7f3141`; only texts changed after it), first with the 50% weight, and first SAVE since the store and restore code changed. 57 minutes, 31 of them corrections, no errors. SAVE took under a minute and AutoCal reported it finished. After closing AutoCal the six main colors at 100 read 0.7 (1.5 with the calibration before it), so the projector kept them. Not checked after a power cycle.
+
+The patch's own numbers, before -> after: colors 100 3.3 -> 0.7, 67 0.7 -> 1.0, 33 0.8 -> 0.6, 0 1.3 -> 0.2, below 0 2.2 -> 0.5. Greys expected 100 2.4, 67 2.1, 33 1.2, 0 2.4, below 0 5.4.
+
+Measured afterward over HDMI at LD Power 100, average dE ITP. SDR about 20 minutes after the last laser change, HDR10 about 16. HDR: Frame Adapt HDR mode with HDR Processing Static, 1000-nit signal.
+
+| | SDR BT.709 | SDR BT.2020 | HDR10 |
+|---|---|---|---|
+| White | 0.3124, 0.3282, 145 nits | 0.3129, 0.3295, 147 nits | 0.3117, 0.3282; peak 142 nits |
+| Six main colors (BT.709) | 1.1 | 0.8 | 1.4 |
+| Saturations 25-100% (BT.709; P3 in BT.2020 and HDR10) | 1.6 | 2.1 | 2.3 |
+| Greys, tint only | 0.6 | 0.8 | 1.0 |
+| Greys, tint and light, 10-75% | 3.4 | 3.6 | not scored |
+
+- **Dark greys at 100 are too bright:** 10% grey +14%, 20% +10%, 30% +8%, 50% +4%. The patch expected 2.4 on average and 3.4 was measured. Whether the rest is settling isn't known: it wasn't measured after an hour.
+- **Near black in HDR isn't too dark.** From 0.2 to 5 nits it reads 10 to 16% above an even scale from the 100-nit reading.
+- P3 red, green, cyan and magenta at 100% and green at 75% are outside the projector's own colors (red 0.671, 0.328, green 0.307, 0.680), so they aren't in the averages.
+- A first set of readings was thrown out. LD Power is kept per picture mode, so going to HDR and back moved the laser from 100 to 46 and up again, and two minutes later dark blue read 16% too bright.
+
 ## Not tested yet
 
-- **SAVE with the final code on a real projector.** The last real SAVE was on Dec 28, before the store and restore code changed. A review ran AutoCal's own SAVE code on simulated flash: 48 cases on AutoCal 13 and 64 on 14, all right.
-- The 50% weight in the shared grey curve on a real projector.
+- SAVE on any other model. A review ran AutoCal's own SAVE code on simulated flash: 48 cases on AutoCal 13 and 64 on 14, all right.
+- The lower laser levels after a SAVE with the 50% weight, and greys at 100 an hour after the last laser change.
 - The unlock code box (from v1.1.1, now in 1.2 as well) with a real locked meter. Its 36 tests pass with a simulated one.
 - Stop during the second store of the colors on the real projector (only read through).
 - Apertures other than 0 since the color step changed. AutoCal's built-in factor for -8 is off by itself.
 - The filter, other picture modes, the NZ700, and every other model.
-- HDR. It uses the same tables and colors as SDR, so the corrections should carry over. Near black could be too dark there: that part was only measured at gamma 2.4 in SDR.
+- HDR at other laser levels, HLG and HDR10+.
 - Whether Dynamic Control uses the lowest laser level, and colors while it dims the laser.
 - Ambient with the grey correction on the real meter.
 - The straight-line decoding near black at gammas other than 2.4.

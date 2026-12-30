@@ -237,7 +237,7 @@ namespace JvcAutoCalBettererPatch
                        "  • Open JVC AutoCal normally — on the Select Sensor screen you will see a new 'ArgyllCMS' button.\n" +
                        "  • Clicking 'ArgyllCMS' pops up a setup dialog for any ArgyllCMS meter (i1Display Pro, Calibrite, ColorMunki, i1Pro, etc.)\n" +
                        "    to choose your meter, reading mode and meter correction (corrections for the NZ series and NP5 are included).\n" +
-                       "  • The same dialog can correct the colors and greys of a finished calibration (NZ projectors, only tested on the NZ500 so far).",
+                       "  • The same dialog can correct the colors and greys of a finished calibration (NZ projectors).",
                 AutoSize = true,
                 ForeColor = Color.DimGray,
                 Font = new Font("Segoe UI", 8.5f),

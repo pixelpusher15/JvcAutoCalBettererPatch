@@ -56,7 +56,7 @@ HID meters (i1 Display Pro, Calibrite, SpyderX) need no drivers. i1Pro / ColorMu
 
 ### Corrections after calibration
 
-AutoCal doesn't check its finished result. At high laser power it misses white and blue, because it never measures there, and it guesses the darkest greys. These two options in the meter dialog measure the result, correct what's off, and measure again. They're there for the NZ500, NZ700, NZ800 and NZ900 (AutoCal 14) and the NZ7, NZ8 and NZ9 (AutoCal 13). Calibrate with Content Type SDR. The projector uses the same result for every gamma and for HDR, but I've only measured it in SDR at gamma 2.4. **I've only tested them on my NZ500.** The others use the same commands in AutoCal, but nobody has tried the corrections on one yet, so look at the result before you press SAVE. If you go back without SAVE, your earlier colors come back:
+AutoCal doesn't check its finished result. At high laser power it misses white and blue, because it never measures there, and it guesses the darkest greys. These two options in the meter dialog measure the result, correct what's off, and measure again. They're there for the NZ500, NZ700, NZ800 and NZ900 (AutoCal 14) and the NZ7, NZ8 and NZ9 (AutoCal 13). Calibrate with Content Type SDR. The projector uses the same result for every gamma and for HDR. I've measured it in SDR at gamma 2.4 and in HDR10. **I've only tested them on my NZ500.** The others use the same commands in AutoCal, but nobody has tried the corrections on one yet, so look at the result before you press SAVE. If you go back without SAVE, your earlier colors come back:
 
 - **Correct colors and white** runs after any calibration with Color in it, at the LD Power you calibrate at, and adds 3 to 5 minutes. Calibrate with Color Profile BT.709 and Color Temp 6500K; the result carries over to the other profiles and Color Temps. White lands on D65. Want a different white? Pick **Custom** and enter the x, y, and it moves at every laser level.
 - **Correct greys from 1% to 90%** runs after any calibration with Gamma in it and adds about 6 minutes. It makes Gamma Step matter much less, so **Speed** is a good pick with it. 100% white isn't changed. It works in Ambient too.
@@ -65,9 +65,9 @@ Both use the window size you picked in AutoCal. If a correction doesn't measure 
 
 **Calibrate at the LD Power you watch at.** AutoCal already sets the greys for the LD Power you have on when you start, and the patch corrects them there too. That matters because the projector uses one gamma curve for every laser level. With **Correct every laser level** on, the curve is a compromise: half of it goes by the LD Power you calibrate at, half by the other levels. The greys get better at the lower levels and somewhat worse at yours.
 
-**Use Dynamic Control, or watch at more than one LD Power?** Check **Correct every laser level**. Dynamic Control dims the laser while you watch, and AutoCal's colors are off at the lower levels too. The patch measures at 100, 67, 33, 0 and a level below 0 as well. You can't set the level below 0 yourself, so the patch dims the laser for a few minutes, the same way AutoCal does in every calibration with Color in it, and then puts your LD Power back. If AutoCal or your PC crashes in between, open AutoCal again and click **ArgyllCMS**: the patch puts the laser back, and LD Power, Dynamic Control and Low Latency if you're still in the same picture mode. It adds about 20 minutes when you calibrate at 100. Below 100 it's about 35, because the picture takes longer to settle after the laser goes up.
+**Watch at more than one LD Power?** Check **Correct every laser level**. AutoCal sets the greys only for the LD Power you calibrate at, and its colors are off at the lower levels too. The patch measures at 100, 67, 33, 0 and a level below 0 as well. You can't set the level below 0 yourself, so the patch dims the laser for a few minutes, the same way AutoCal does in every calibration with Color in it, and then puts your LD Power back. If AutoCal or your PC crashes in between, open AutoCal again and click **ArgyllCMS**: the patch puts the laser back, and LD Power, Dynamic Control and Low Latency if you're still in the same picture mode. It adds about 20 minutes when you calibrate at 100. Below 100 it's about 35, because the picture takes longer to settle after the laser goes up.
 
-On my NZ500, calibrated at 100 with every laser level corrected (Dec 29, average error of the six main colors, ΔE ITP):
+How the colors come out at each laser level on my NZ500, calibrated at 100 with every laser level corrected (Dec 29, average error of the six main colors, ΔE ITP):
 
 | LD Power | AutoCal alone | Corrected |
 |---|---|---|
@@ -78,6 +78,18 @@ On my NZ500, calibrated at 100 with every laser level corrected (Dec 29, average
 | below 0 | 2.3 | 0.5 |
 
 Corrected was measured after the calibration: an hour after the last laser change at 100, 12 minutes at 67, 33 and 0. AutoCal alone, and both numbers below 0, are the patch's own readings during the calibration. The 1.7 at 100 is from an earlier calibration with only the 10% window. Results vary: another calibration, corrected the same way, settled at 1.2 to 1.5 at 100. The balance of the grey curve has changed a little since then.
+
+The same corrections with v1.2.0 itself, calibrated and saved at LD Power 100 (Dec 30, measured at 100 about 20 minutes after the last laser change, average ΔE ITP):
+
+| | SDR BT.709 | SDR BT.2020 | HDR10 |
+|---|---|---|---|
+| White | 6520K | 6490K | 6570K |
+| Six main colors (BT.709) | 1.1 | 0.8 | 1.4 |
+| Saturations, 25 to 100% | 1.6 | 2.1 | 2.3 |
+| Greys, tint only | 0.6 | 0.8 | 1.0 |
+| Greys, tint and light (10 to 75%) | 3.4 | 3.6 | not scored |
+
+The greys are neutral, but the dark ones are too bright at 100: 14% at 10% grey, 4% at 50%. Part of that is the compromise above, and part may still have been settling. Saturations are P3 in BT.2020 and HDR10, without the five colors the projector can't reach. JVC doesn't publish the curve its HDR modes aim for, so there's no score for the light there.
 
 **Measuring it yourself?** Wait an hour after the laser power changes, a calibration included. When it goes up, the dark greys and the colors are off for a while, even though white looks fine.
 
