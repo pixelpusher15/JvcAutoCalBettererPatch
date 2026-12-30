@@ -203,6 +203,9 @@ namespace ArgyllSensorBridge
         private readonly Func<WrongPositionPrompt, WrongPositionChoice> _wrongPositionCallback;
         private DateTime _wrongPositionStoppedUtc = DateTime.MinValue;
         private readonly PromptGroup _prompts = new PromptGroup();
+
+        /// <summary>Closes a question this session is waiting on, as if the user had closed it. The session stays usable.</summary>
+        internal void DismissPrompts() => _prompts.Dismiss();
         private readonly SpotreadFallbacks _fallbacks = new SpotreadFallbacks();
         private readonly List<string> _adjustmentNotes = new List<string>();
         private readonly object _sync = new object();
@@ -407,6 +410,11 @@ namespace ArgyllSensorBridge
                 StandardErrorEncoding = Encoding.ASCII
             };
             psi.EnvironmentVariables["ARGYLL_NOT_INTERACTIVE"] = "1";
+            if (ArgyllConfig.TryParseUnlockCode(_config.UnlockCode, out var unlock) && unlock.Length > 0)
+            {
+                psi.EnvironmentVariables["I1D3_ESCAPE"] = unlock;
+                Log("Using the unlock code from the settings.");
+            }
 
             try
             {
@@ -966,7 +974,7 @@ namespace ArgyllSensorBridge
                 : gamma ? "Calibration Type is Gamma.\n\n"
                 : "";
             return confirmed + "Put the meter at the screen, facing the lens. AutoCal's next page says to face the screen, " +
-                   "but that's not for Ambient. White point correction is off.";
+                   "but that's not for Ambient.";
         }
 
         /// <summary>spotread's "Spot read failed due to the sensor being in the wrong position".</summary>
@@ -1057,8 +1065,7 @@ namespace ArgyllSensorBridge
             {
                 Title = "Diffuser Is Covering the Sensor",
                 Instruction = "Move the diffuser off the sensor",
-                Details = "Or, to measure through the diffuser, switch to Ambient. Ambient is only for Gamma calibration, and " +
-                          "white point correction is off.",
+                Details = "Or, to measure through the diffuser, switch to Ambient. Ambient is only for Gamma calibration.",
                 SwitchMode = "a"
             };
         }

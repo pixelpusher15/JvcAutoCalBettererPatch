@@ -62,25 +62,19 @@ namespace ArgyllSensorBridge
         private CheckBox _chkNonAdaptive;
         private CheckBox _chkEnableLog;
         private TextBox _txtExtraArgs;
+        private TextBox _txtUnlock;
         private Label _lblStatus;
 
-        private CheckBox _chkWhite;
+        private CheckBox _chkColorFix, _chkGreyFix;
+        private CheckBox _chkAllLevels;
+        private TableLayoutPanel _root;
         private ComboBox _cmbWhiteTarget;
         private NumericUpDown _numWhiteX;
         private NumericUpDown _numWhiteY;
-        private Label _lblWhiteStatus;
-        private Label _lblWhiteAbout;
-        private TableLayoutPanel _whiteGrid;
-        private Button _btnWhiteRemeasure;
-        private bool _whiteRemeasure;
-        private Button _btnWhiteReset;
-        private GroupBox _moreBox;
-        private FlowLayoutPanel _whiteActions;
-        private Label _whiteActionsSpacer;
         private Label _lblWhiteX;
         private Label _lblWhiteY;
+        private GroupBox _moreBox;
         private LinkLabel _lnkMore;
-        private bool _suppressWhiteEvents;
 
         private Button _btnTest;
         private Button _btnOk;
@@ -110,11 +104,13 @@ namespace ArgyllSensorBridge
             BackColor = Color.FromArgb(246, 248, 250);
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
-            AutoSize = true;
-            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            AutoScroll = true;
 
             BuildUi();
             LoadFromConfig(_initialConfig);
+            _root.PerformLayout();
+            FitToScreen();
+            _root.SizeChanged += (s, e) => FitToScreen();
             Shown += (s, e) => RefreshMetersAsync();
             FormClosing += (s, e) =>
             {
@@ -148,9 +144,21 @@ namespace ArgyllSensorBridge
             };
         }
 
+        /// <summary>As big as its contents, or as tall as the screen allows and scrolling.</summary>
+        private void FitToScreen()
+        {
+            var area = (IsHandleCreated ? Screen.FromControl(this) : Screen.FromPoint(Cursor.Position)).WorkingArea;
+            int most = area.Height - (Height - ClientSize.Height);
+            bool scrolls = _root.Height > most;
+            ClientSize = new Size(_root.Width + (scrolls ? SystemInformation.VerticalScrollBarWidth : 0),
+                scrolls ? most : _root.Height);
+            if (IsHandleCreated && Bottom > area.Bottom)
+                Top = Math.Max(area.Top, area.Bottom - Height);
+        }
+
         private void BuildUi()
         {
-            var root = new TableLayoutPanel
+            var root = _root = new TableLayoutPanel
             {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -190,7 +198,7 @@ namespace ArgyllSensorBridge
             _cmbPort = NewCombo();
             _btnRefreshMeters = NewSideButton("Refresh");
             _btnRefreshMeters.Click += (s, e) => RefreshMetersAsync();
-            _cmbPort.SelectedIndexChanged += (s, e) => { ApplyMeterKind(); RefreshWhiteStatus(); };
+            _cmbPort.SelectedIndexChanged += (s, e) => ApplyMeterKind();
             AddRow(meterGrid, "Meter", _cmbPort, _btnRefreshMeters);
 
             _cmbMode = NewCombo();
@@ -204,9 +212,9 @@ namespace ArgyllSensorBridge
                 "Projector: aim the meter at the screen (or the lens), the usual choice.\n" +
                 "Display / screen: the meter against a screen; the same absolute readings.\n" +
                 "Ambient: diffuser over the sensor, facing the projector. Only for Gamma calibration, since it measures\n" +
-                "the projector, not the screen. White point correction is off. It reads lux, so AutoCal's brightness\n" +
+                "the projector, not the screen. Color correction is off. It reads lux, so AutoCal's brightness\n" +
                 "numbers come out about π ÷ screen gain too high.");
-            _cmbMode.SelectedIndexChanged += (s, e) => RefreshWhiteStatus();
+            _cmbMode.SelectedIndexChanged += (s, e) => RefreshFixes();
             AddRow(meterGrid, "Reading mode", _cmbMode);
             root.Controls.Add(meter);
 
@@ -220,7 +228,6 @@ namespace ArgyllSensorBridge
                     _userCorrection = GetComboValue(_cmbCorrection, "");
                 UpdateDisplayTypeEnabled();
                 UpdateObserverNote();
-                RefreshWhiteStatus();
             };
             _btnBrowseCorrection = NewSideButton("Load CCSS...");
             new ToolTip().SetToolTip(_btnBrowseCorrection, "Load a different .ccss (or .ccmx) correction file from your PC.");
@@ -280,7 +287,6 @@ namespace ArgyllSensorBridge
             {
                 if (!_loadingConfig) _replacedObserverNote = null;
                 UpdateObserverNote();
-                RefreshWhiteStatus();
             };
             AddRow(corrGrid, "Observer", _cmbObserver);
             _lblObserverNote = new Label
@@ -295,7 +301,7 @@ namespace ArgyllSensorBridge
             corrGrid.Controls.Add(_lblObserverNote);
             corrGrid.SetColumnSpan(_lblObserverNote, 3);
 
-            root.Controls.Add(BuildWhiteTargetSection());
+            root.Controls.Add(BuildFixSection());
 
             // More options: rarely needed, hidden until asked for (or until one of them isn't at its default).
             _lnkMore = new LinkLabel
@@ -323,6 +329,19 @@ namespace ArgyllSensorBridge
                 Margin = new Padding(3, 3, 3, 3)
             };
             AddRow(advGrid, "Luminance scale", _numYScale);
+
+            _txtUnlock = new TextBox { Dock = DockStyle.Fill, MinimumSize = new Size(FieldWidth, 0), Margin = new Padding(3, 3, 3, 0) };
+            AddRow(advGrid, "Unlock code", _txtUnlock);
+            var unlockHint = new Label
+            {
+                Text = "Only for locked meters, like the Calman C6. Paste the code here.",
+                AutoSize = true,
+                MaximumSize = new Size(FieldWidth, 0),
+                ForeColor = Color.DimGray,
+                Font = new Font("Segoe UI", 8f),
+                Margin = new Padding(3, 0, 3, 4)
+            };
+            AddRow(advGrid, "", unlockHint);
 
             var flags = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 4, 0, 2), WrapContents = true, MaximumSize = new Size(FieldWidth + 10, 0) };
             _chkHighRes = NewCheck("High-resolution spectral");
@@ -449,7 +468,7 @@ namespace ArgyllSensorBridge
             try { LoadFromConfigCore(cfg); }
             finally { _loadingConfig = false; }
             UpdateObserverNote();
-            RefreshWhiteStatus();
+            RefreshFixes();
         }
 
         private void LoadFromConfigCore(ArgyllConfig cfg)
@@ -479,27 +498,22 @@ namespace ArgyllSensorBridge
             _chkNonAdaptive.Checked = cfg.NonAdaptive;
             _chkEnableLog.Checked = cfg.EnableLog;
             _txtExtraArgs.Text = cfg.ExtraArgs ?? "";
+            _txtUnlock.Text = cfg.UnlockCode ?? "";
             if (cfg.YScale >= 0.01 && cfg.YScale <= 1000)
                 _numYScale.Value = (decimal)cfg.YScale;
 
-            _suppressWhiteEvents = true;
-            try
-            {
-                _chkWhite.Checked = cfg.WhiteTargetEnabled;
-                _whiteRemeasure = cfg.WhiteTargetRemeasure;
-                bool d65 = !string.IsNullOrEmpty(WhiteTarget.TargetName(cfg.WhiteTargetX, cfg.WhiteTargetY));
-                _numWhiteX.Value = ClampWhite(d65 ? WhiteCorrection.D65X : cfg.WhiteTargetX);
-                _numWhiteY.Value = ClampWhite(d65 ? WhiteCorrection.D65Y : cfg.WhiteTargetY);
-                _cmbWhiteTarget.SelectedIndex = d65 ? 0 : 1;
-            }
-            finally
-            {
-                _suppressWhiteEvents = false;
-            }
+            _chkColorFix.Checked = cfg.ColorFix;
+            _chkGreyFix.Checked = cfg.GreyFix;
+            _chkAllLevels.Checked = cfg.AllLevels;
+            bool d65 = Math.Abs(cfg.WhiteTargetX - ColorMath.D65X) < 0.00005 && Math.Abs(cfg.WhiteTargetY - ColorMath.D65Y) < 0.00005;
+            _cmbWhiteTarget.SelectedIndex = d65 ? 0 : 1;
+            _numWhiteX.Value = ClampWhite(cfg.WhiteTargetX);
+            _numWhiteY.Value = ClampWhite(cfg.WhiteTargetY);
 
             // Show the hidden options when one of them was changed, so nothing set there goes unseen.
             SetMoreOptionsVisible(cfg.HighRes || cfg.DisableAutoCal || cfg.NonAdaptive || !cfg.EnableLog ||
-                                  !string.IsNullOrWhiteSpace(cfg.ExtraArgs) || Math.Abs(cfg.YScale - 1.0) > 1e-9);
+                                  !string.IsNullOrWhiteSpace(cfg.ExtraArgs) || !string.IsNullOrWhiteSpace(cfg.UnlockCode) ||
+                                  Math.Abs(cfg.YScale - 1.0) > 1e-9);
         }
 
         private void SetMoreOptionsVisible(bool visible)
@@ -586,7 +600,7 @@ namespace ArgyllSensorBridge
         internal const string WhitePointNote =
             "AutoCal gets the readings as this observer measures them, so its targets (D65 at x 0.3127, y 0.3290, and " +
             "BT.709) are reached in this observer's numbers. HCFR or Calman set to the same observer show them on target. " +
-            "For a different white, enter it in Create Profile in this observer's numbers.";
+            "For a different white, pick Custom under White and enter it in this observer's numbers.";
 
         private void UpdateDisplayTypeEnabled()
         {
@@ -613,72 +627,71 @@ namespace ArgyllSensorBridge
                 NonAdaptive = _chkNonAdaptive.Checked,
                 PortIndex = portIdx,
                 ExtraArgs = _txtExtraArgs.Text.Trim(),
+                UnlockCode = _txtUnlock.Text.Trim(),
                 YScale = (double)_numYScale.Value,
                 TimeoutMs = _initialConfig.TimeoutMs > 0 ? _initialConfig.TimeoutMs : 30000,
                 EnableLog = _chkEnableLog.Checked,
-                WhiteTargetEnabled = _chkWhite.Checked,
                 WhiteTargetX = (double)_numWhiteX.Value,
                 WhiteTargetY = (double)_numWhiteY.Value,
-                WhiteTargetRemeasure = _whiteRemeasure
+                ColorFix = _chkColorFix.Checked,
+                AllLevels = _chkAllLevels.Checked,
+                GreyFix = _chkGreyFix.Checked
             };
         }
 
-        // ---------- White target ----------
+        // ---------- Corrections ----------
 
-        private GroupBox BuildWhiteTargetSection()
+        private GroupBox BuildFixSection()
         {
-            var box = NewSection("White point", out var grid);
-            _whiteGrid = grid;
-
-            _lblWhiteAbout = new Label
+            var box = NewSection("Corrections after calibration", out var grid);
+            var about = new Label
             {
-                Text = "AutoCal doesn't always hit its white point, and it misses by about the same amount every time. " +
-                       "Turn this on and run AutoCal once (a Color-only calibration is enough), then click Save " +
-                       "when it finishes. Every calibration after that is adjusted so it lands on the target.\n\n" +
-                       "To aim for a different white, pick Custom and enter its x and y. Either way this moves the white " +
-                       "for every Color Temp setting in the calibrated picture mode, not just a custom profile.",
+                Text = "AutoCal doesn't check its finished result against the targets. These steps measure it, correct " +
+                       "what's off, and measure again. For NZ projectors, SDR only, and only tested on the NZ500 so far. " +
+                       "To correct colors, calibrate with Color Profile BT.709 and Color Temp 6500K.",
                 AutoSize = true,
                 MaximumSize = new Size(LabelWidth + FieldWidth + SideWidth, 0),
                 ForeColor = Color.DimGray,
                 Margin = new Padding(3, 2, 3, 6)
             };
-            grid.Controls.Add(_lblWhiteAbout);
-            grid.SetColumnSpan(_lblWhiteAbout, 3);
+            grid.Controls.Add(about);
+            grid.SetColumnSpan(about, 3);
 
-            _chkWhite = NewCheck("Correct AutoCal's white point");
-            _chkWhite.CheckedChanged += (s, e) => RefreshWhiteStatus();
-            AddRow(grid, "Correction", _chkWhite);
-            AddRow(grid, "Target", BuildWhiteTargetPicker());
-
-            _lblWhiteStatus = new Label
+            _chkColorFix = NewCheck("Correct colors and white (adds 3 to 5 minutes)");
+            _chkColorFix.CheckedChanged += (s, e) => RefreshFixes();
+            new ToolTip().SetToolTip(_chkColorFix, "Runs after a calibration that includes Color, at the LD Power you calibrate at.\n" +
+                "The result carries over to the other profiles and Color Temps.\n" +
+                "Off in Ambient, which can't see the screen.");
+            AddRow(grid, "Colors", _chkColorFix);
+            _chkAllLevels = NewCheck("Correct every laser level (adds about 20 minutes)");
+            new ToolTip().SetToolTip(_chkAllLevels, "Measures the colors at LD Power 100, 67, 33, 0 and below 0 too. The projector blends the levels between them.\n" +
+                "With Correct greys on, it makes the gamma curve suit all of them.\n" +
+                "Below 0 is a level you can't set yourself. The laser is dimmed for a few minutes to measure it, the same way AutoCal does.");
+            AddRow(grid, "Laser levels", _chkAllLevels);
+            var levels = new Label
             {
+                Text = "For Dynamic Control, which dims the laser, or if you watch at more than one LD Power. " +
+                       "Adds about 35 minutes if you calibrate below LD Power 100.",
                 AutoSize = true,
-                MaximumSize = new Size(LabelWidth + FieldWidth + SideWidth, 0),
-                ForeColor = Color.FromArgb(70, 70, 70),
-                Margin = new Padding(3, 2, 3, 6)
+                MaximumSize = new Size(FieldWidth + 100, 0),
+                ForeColor = Color.DimGray,
+                Font = new Font("Segoe UI", 8f),
+                Margin = new Padding(0, 0, 3, 5)
             };
-            grid.Controls.Add(_lblWhiteStatus);
-            grid.SetColumnSpan(_lblWhiteStatus, 3);
-
-            _btnWhiteRemeasure = new Button { AutoSize = true, Margin = new Padding(0, 0, 8, 0) };
-            new ToolTip().SetToolTip(_btnWhiteRemeasure,
-                "Measure the miss again on the next calibration, e.g. after many laser hours or a lens or firmware change.");
-            _btnWhiteRemeasure.Click += (s, e) => { _whiteRemeasure = !_whiteRemeasure; RefreshWhiteStatus(); };
-            _btnWhiteReset = new Button { Text = "Reset...", AutoSize = true, Margin = new Padding(0) };
-            new ToolTip().SetToolTip(_btnWhiteReset, "Deletes the saved correction.");
-            _btnWhiteReset.Click += (s, e) => ResetWhiteCorrection();
-            _whiteActions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-            _whiteActions.Controls.Add(_btnWhiteRemeasure);
-            _whiteActions.Controls.Add(_btnWhiteReset);
-            _whiteActionsSpacer = new Label { AutoSize = true, Margin = new Padding(0) };
-            grid.Controls.Add(_whiteActionsSpacer);
-            grid.Controls.Add(_whiteActions);
-            grid.SetColumnSpan(_whiteActions, 2);
+            grid.Controls.Add(new Label { AutoSize = true, Margin = new Padding(0) });
+            grid.Controls.Add(levels);
+            grid.SetColumnSpan(levels, 2);
+            AddRow(grid, "White", BuildWhitePicker());
+            _chkGreyFix = NewCheck("Correct greys from 1% to 90% (adds about 6 minutes)");
+            new ToolTip().SetToolTip(_chkGreyFix, "Runs after a calibration that includes Gamma. Works in Ambient too. 100% white isn't changed.\n" +
+                "The projector has one gamma curve for every laser level, so calibrate at the LD Power you watch at.\n" +
+                "With Correct every laser level on, the lower levels get better greys, and that LD Power somewhat worse ones.");
+            AddRow(grid, "Greys", _chkGreyFix);
             return box;
         }
 
-        /// <summary>The target white (D65 or custom x, y), shown under More options.</summary>
-        private Control BuildWhiteTargetPicker()
+        /// <summary>The white the color correction lands on: D65 or a custom x, y.</summary>
+        private Control BuildWhitePicker()
         {
             _cmbWhiteTarget = new ComboBox
             {
@@ -693,19 +706,12 @@ namespace ArgyllSensorBridge
             {
                 if (_cmbWhiteTarget.SelectedIndex == 0)
                 {
-                    _suppressWhiteEvents = true;
-                    try
-                    {
-                        _numWhiteX.Value = (decimal)WhiteCorrection.D65X;
-                        _numWhiteY.Value = (decimal)WhiteCorrection.D65Y;
-                    }
-                    finally { _suppressWhiteEvents = false; }
+                    _numWhiteX.Value = (decimal)ColorMath.D65X;
+                    _numWhiteY.Value = (decimal)ColorMath.D65Y;
                 }
-                RefreshWhiteStatus();
+                RefreshFixes();
             };
-            _numWhiteX.ValueChanged += (s, e) => RefreshWhiteStatus();
-            _numWhiteY.ValueChanged += (s, e) => RefreshWhiteStatus();
-            new ToolTip().SetToolTip(_cmbWhiteTarget, "The white AutoCal should land on. D65 is the standard for SDR and HDR video.");
+            new ToolTip().SetToolTip(_cmbWhiteTarget, "D65 is the standard for SDR and HDR video. Another white moves every Color Temp setting along with it.");
             var target = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
             _lblWhiteX = new Label { Text = "x", AutoSize = true, Margin = new Padding(0, 6, 3, 0) };
             _lblWhiteY = new Label { Text = "y", AutoSize = true, Margin = new Padding(8, 6, 3, 0) };
@@ -733,107 +739,19 @@ namespace ArgyllSensorBridge
             return d < 0.2000M ? 0.2000M : d > 0.5000M ? 0.5000M : d;
         }
 
-        /// <summary>The picks the saved corrections are looked up by: projector, meter, correction file, observer, Color Temp.</summary>
-        private sealed class WhiteLookup
+        /// <summary>
+        /// Ambient can't see the screen's colors. The picks stay as they are for the other modes. The greys only need each
+        /// level against white, so they work in Ambient too.
+        /// </summary>
+        private void RefreshFixes()
         {
-            public string Serial, Meter, Correction, Observer, ColorTemp;
-        }
-
-        private WhiteLookup WhiteKey() => new WhiteLookup
-        {
-            Serial = WhiteTarget.ProjectorSerial(),
-            Meter = CurrentMeterName(),
-            Correction = WhiteCorrection.FileNameOf(_userCorrection),
-            Observer = ArgyllConfig.NormalizeObserver(GetComboValue(_cmbObserver, ArgyllConfig.Observer1931)),
-            ColorTemp = WhiteTarget.PictureSetting("colorTemp")
-        };
-
-        private void RefreshWhiteStatus()
-        {
-            if (_lblWhiteStatus == null || _suppressWhiteEvents || _loadingConfig) return;
-            // Ambient measures the projector, not the screen's white. The picks stay as they are for the other modes.
-            bool ambient = GetComboValue(_cmbMode, "p") == "a";
-            foreach (Control c in _whiteGrid.Controls)
-                if (c != _lblWhiteStatus)
-                    c.Enabled = !ambient;
-            bool on = _chkWhite.Checked && !ambient;
+            if (_chkGreyFix == null || _loadingConfig) return;
+            _chkColorFix.Enabled = GetComboValue(_cmbMode, "p") != "a";
+            bool on = _chkColorFix.Checked && _chkColorFix.Enabled;
             bool custom = _cmbWhiteTarget.SelectedIndex == 1;
-            _cmbWhiteTarget.Enabled = on;
-            _numWhiteX.Enabled = _numWhiteY.Enabled = on && custom;
+            _cmbWhiteTarget.Enabled = _numWhiteX.Enabled = _numWhiteY.Enabled = on;
+            _chkAllLevels.Enabled = on;
             _numWhiteX.Visible = _numWhiteY.Visible = _lblWhiteX.Visible = _lblWhiteY.Visible = custom;
-
-            var tx = (double)_numWhiteX.Value;
-            var ty = (double)_numWhiteY.Value;
-            var target = custom ? string.Format(CultureInfo.InvariantCulture, "x {0:0.0000}, y {1:0.0000}", tx, ty) : "D65";
-
-            var key = WhiteKey();
-            var saved = WhiteCorrectionStore.Find(key.Serial, key.Meter, key.Correction, key.Observer);
-            var problem = saved?.Problem(tx, ty);
-            bool usable = saved != null && problem == null;
-
-            _btnWhiteReset.Visible = on && saved != null;
-            _btnWhiteRemeasure.Visible = on && usable;
-            _btnWhiteRemeasure.Text = _whiteRemeasure ? "Use the saved correction" : "Measure again";
-            _whiteActions.Visible = _whiteActionsSpacer.Visible = _btnWhiteReset.Visible || _btnWhiteRemeasure.Visible;
-
-            string text;
-            if (ambient)
-                text = "Off in Ambient. Your settings are kept for Projector.";
-            else if (!on)
-                text = "Off.";
-            else if (saved == null)
-                text = "Not set up yet: run AutoCal once and click Save when it finishes.";
-            else if (problem != null)
-                text = "The saved correction can't reach " + target + ". The next calibration measures a new one; " +
-                       "click Save when it finishes.";
-            else if (_whiteRemeasure)
-                text = "The next calibration measures the miss again; click Save when it finishes.";
-            else
-            {
-                text = "Ready. Correction measured " + saved.Updated + ".";
-                if (saved.LastCheck != null && saved.LastCheck.Length == 2)
-                {
-                    var miss = WhiteCorrection.Miss(saved.LastCheck[0], saved.LastCheck[1], tx, ty);
-                    text += miss <= WhiteCorrection.GoodEnough
-                        ? " The last calibration landed on target."
-                        : string.Format(CultureInfo.InvariantCulture,
-                            " The last calibration landed {0:0.0000} off; the next one offers to refine it.", miss);
-                }
-            }
-            _lblWhiteStatus.Text = text;
-
-            var detail = "Saved per projector, meter, correction file and observer.\nNow: " +
-                         DescribeWhiteKey(key.Meter, key.Correction, null) + ".";
-            if (saved != null)
-                detail += string.Format(CultureInfo.InvariantCulture,
-                    "\nAutoCal's own white (what the correction cancels): x {0:0.0000}, y {1:0.0000}, about {2:0} K.",
-                    saved.LandingX, saved.LandingY, WhiteCorrection.Cct(saved.LandingX, saved.LandingY));
-            new ToolTip().SetToolTip(_lblWhiteStatus, detail);
-        }
-
-        private static string DescribeWhiteKey(string meter, string correction, string colorTemp)
-        {
-            var m = string.IsNullOrEmpty(meter) ? "this meter" : meter;
-            var c = string.IsNullOrEmpty(correction) ? "no correction file" : correction;
-            var t = string.IsNullOrEmpty(colorTemp) ? "" : " at Color Temp. " + colorTemp;
-            return m + " with " + c + t;
-        }
-
-        private void ResetWhiteCorrection()
-        {
-            var key = WhiteKey();
-            if (!Prompt.Confirm(this, "White Point", "Delete the saved white correction?",
-                    "The next calibration measures AutoCal's white again.", "Delete"))
-                return;
-            try
-            {
-                WhiteCorrectionStore.Remove(key.Serial, key.Meter, key.Correction, key.Observer);
-            }
-            catch (Exception ex)
-            {
-                Prompt.Tell(this, "White Point", "Couldn't delete the white correction", ex.Message, PromptIcon.Error);
-            }
-            RefreshWhiteStatus();
         }
 
         // spotread lists meters as e.g. "hid:/31 (X-Rite i1 DisplayPro, ColorMunki Display)" or
@@ -954,9 +872,23 @@ namespace ArgyllSensorBridge
             }
         }
 
+        /// <summary>False, after saying so, if what's in the Unlock code box can't be one.</summary>
+        private bool CheckUnlockCode()
+        {
+            if (ArgyllConfig.TryParseUnlockCode(_txtUnlock.Text, out _)) return true;
+            SetMoreOptionsVisible(true);
+            Prompt.Tell(this, "Unlock Code", "Check the unlock code",
+                "It should be 16 characters, or two groups of 8, using only 0-9 and A-F. Spaces, commas, brackets and 0x are fine.",
+                PromptIcon.Warning);
+            _txtUnlock.Focus();
+            _txtUnlock.SelectAll();
+            return false;
+        }
+
         private async void BtnTest_Click(object sender, EventArgs e)
         {
             if (_busy) return;
+            if (!CheckUnlockCode()) return;
             var cfg = BuildConfig();
             if (!File.Exists(cfg.ResolveSpotreadPath()))
             {
@@ -1040,7 +972,8 @@ namespace ArgyllSensorBridge
                 else
                 {
                     SetStatus("Test reading failed." + noteText, Color.Firebrick);
-                    Prompt.Tell(this, "Test Reading", "The test reading failed", ArgyllBridge.Shorten(err, 600), PromptIcon.Warning);
+                    if (!ArgyllBridge.TellLocked(this, err, cfg))
+                        Prompt.Tell(this, "Test Reading", "The test reading failed", ArgyllBridge.Shorten(err, 600), PromptIcon.Warning);
                 }
             }
             catch (Exception ex)
@@ -1072,6 +1005,8 @@ namespace ArgyllSensorBridge
 
         private void BtnOk_Click(object sender, EventArgs e)
         {
+            if (!CheckUnlockCode()) return;
+
             // Calibration Type can only be changed from AutoCal's main menu, so it's settled by now.
             if (GetComboValue(_cmbMode, "p") == "a" && SpotreadSession.AutoCalRunsColorStage())
             {

@@ -114,7 +114,7 @@ namespace JvcAutoCalBettererPatch
             });
             headerPanel.Controls.Add(new Label
             {
-                Text = "10% measurement windows, ArgyllCMS meters and white point correction for JVC AutoCal 13 and 14",
+                Text = "10% measurement windows, ArgyllCMS meters and calibration corrections for JVC AutoCal 13 and 14",
                 ForeColor = Color.FromArgb(190, 206, 228),
                 Font = new Font("Segoe UI", 8.5f),
                 AutoSize = true,
@@ -185,7 +185,7 @@ namespace JvcAutoCalBettererPatch
 
             _chkScorpioWindows = new CheckBox
             {
-                Text = "Enable 10%–50% test pattern windows on NZ500 && NZ700 (unlocks DD mask registers 304–311)",
+                Text = "Enable 10%–50% test pattern windows on NZ500, NZ700, NZ800 && NZ900 (DD mask registers 304–311)",
                 Checked = true,
                 AutoSize = true,
                 Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
@@ -237,7 +237,7 @@ namespace JvcAutoCalBettererPatch
                        "  • Open JVC AutoCal normally — on the Select Sensor screen you will see a new 'ArgyllCMS' button.\n" +
                        "  • Clicking 'ArgyllCMS' pops up a setup dialog for any ArgyllCMS meter (i1Display Pro, Calibrite, ColorMunki, i1Pro, etc.)\n" +
                        "    to choose your meter, reading mode and meter correction (corrections for the NZ series and NP5 are included).\n" +
-                       "  • The same dialog can correct AutoCal's white point: run AutoCal once, save the correction, and later runs land on D65.",
+                       "  • The same dialog can correct the colors and greys of a finished calibration (NZ projectors, only tested on the NZ500 so far).",
                 AutoSize = true,
                 ForeColor = Color.DimGray,
                 Font = new Font("Segoe UI", 8.5f),
@@ -419,7 +419,7 @@ namespace JvcAutoCalBettererPatch
             bool v13 = target == AutoCalTarget.V13;
             _chkScorpioWindows.Text = v13
                 ? "Add 10% / 25% test pattern windows for NZ7, NZ8 && NZ9 (AutoCal 14's window mask, DD registers 304–311)"
-                : "Enable 10%–50% test pattern windows on NZ500 && NZ700 (unlocks DD mask registers 304–311)";
+                : "Enable 10%–50% test pattern windows on NZ500, NZ700, NZ800 && NZ900 (DD mask registers 304–311)";
             // AutoCal 13 gets AutoCal 14's selector, which it always shows; this option is AutoCal 14 only.
             _chkUnlockAllModes.Visible = !v13;
             _chkEnableArgyll.Text = v13

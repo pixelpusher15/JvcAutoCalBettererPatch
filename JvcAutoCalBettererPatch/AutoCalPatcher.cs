@@ -17,7 +17,7 @@ namespace JvcAutoCalBettererPatch
     /// </summary>
     public sealed class AutoCalTarget
     {
-        /// <summary>AutoCal 14 v2.0: NZ500/NZ700 (window option unlocked) and NZ800/NZ900.</summary>
+        /// <summary>AutoCal 14 v2.0: NZ500, NZ700, NZ800 and NZ900.</summary>
         public static readonly AutoCalTarget V14 = new AutoCalTarget
         {
             Name = "AutoCal 14 v2.0",
@@ -114,7 +114,7 @@ namespace JvcAutoCalBettererPatch
     public sealed class PatchOptions
     {
         public string AutoCalDir { get; set; }
-        /// <summary>The measurement-window patch: NZ500/NZ700 in AutoCal 14, NZ7/NZ8/NZ9 in AutoCal 13.</summary>
+        /// <summary>The measurement-window patch: NZ500/NZ700/NZ800/NZ900 in AutoCal 14, NZ7/NZ8/NZ9 in AutoCal 13.</summary>
         public bool EnableScorpioWindows { get; set; } = true;
         /// <summary>AutoCal 14 only: show the window choice in every mode. AutoCal 13 always shows it.</summary>
         public bool UnlockWindowsAllModes { get; set; } = true;
@@ -546,7 +546,7 @@ namespace JvcAutoCalBettererPatch
                     if (options.UnlockWindowsAllModes)
                     {
                         UnlockAllModesInSetItemLoad(setItemLoad);
-                        report.Steps.Add("Patched SetItem.SetItem_Load (enabled 10%-100% selector in Gamma, Color, and Log modes on NZ500/NZ700, defaulting to 10%).");
+                        report.Steps.Add("Patched SetItem.SetItem_Load (enabled 10%-100% selector in Gamma, Color, and Log modes on NZ500/NZ700/NZ800/NZ900, defaulting to 10%).");
                     }
 
                     var doCalibScorpio = FindMethod(doCalib, "DoCalib_SCORPIO");
@@ -558,7 +558,7 @@ namespace JvcAutoCalBettererPatch
                     var selectItem = FindType(mod, "AppCtrl.SelectItem");
                     AttachArgyllButtonToSelectItem(selectItem, mod, bridgeDllPath, report);
                     PatchObserverColourTemp(mod, bridgeDllPath, report);
-                    PatchWhiteTarget(mod, bridgeDllPath, report);
+                    PatchResultFix(mod, bridgeDllPath, report);
                 }
 
                 mod.Write(destTempPath);
@@ -619,10 +619,9 @@ namespace JvcAutoCalBettererPatch
 
                         PatchDoCalibLeo3Ld(FindMethod(doCalib, "DoCalib_LEO3_LD"), mApply, mClear, report);
 
-                        // Clear before and after AutoCal aborts the calibration thread: the worker may be
-                        // between loops and put a window up after the first Clear, or be aborted mid-write.
+                        // Only after AutoCal has aborted the calibration thread: until then that one may be sending too, and
+                        // two threads take each other's answers.
                         var calibClosing = FindMethod(doCalib, "doCalib_FormClosing");
-                        PrependCall(calibClosing, mClear);
                         AppendCallBeforeReturns(calibClosing, mClear);
                         report.Steps.Add("Patched doCalib.doCalib_FormClosing (back to a full-screen pattern if calibration is stopped).");
                     }
@@ -633,6 +632,7 @@ namespace JvcAutoCalBettererPatch
                     var selectItem = FindType(mod, "AppCtrl.SelectItem");
                     AttachArgyllButtonToSelectItem(selectItem, mod, bridgeDllPath, report);
                     PatchObserverColourTemp(mod, bridgeDllPath, report);
+                    PatchResultFix(mod, bridgeDllPath, report);
                 }
 
                 mod.Write(destTempPath);
@@ -660,71 +660,184 @@ namespace JvcAutoCalBettererPatch
         }
 
         /// <summary>
-        /// AutoCal 14 v2.0, NZ500/NZ700 (doCalib.DoCalib_SCORPIO): tells ArgyllSensorBridge.WhiteTarget which stage of a
-        /// calibration AutoCal is measuring, so a saved white correction reaches AutoCal only during the gamma and colour
-        /// stages, and the "Log before/after calibration" sweeps (and so the result screen) get the real readings.
-        /// DoCalib_SCORPIO reads the meter at exactly four places, one per stage: log before, gamma, colour, log after.
+        /// Runs ArgyllSensorBridge.ResultFix (color and grey corrections) at the end of the laser models' calibration, once
+        /// AutoCal has put the picture back and before it logs the finish time: DoCalib_SCORPIO for the NZ500/NZ700 (AutoCal
+        /// 14), DoCalib_LEO3_LD for the NZ800/NZ900 (AutoCal 14) and the NZ7/NZ8/NZ9 (AutoCal 13). It is also told which
+        /// readings are the gamma stage's, and of which channel and step, and which are the color stage's. Every place that
+        /// aborts the calibration thread first lets the step put the projector back.
         /// </summary>
-        private static void PatchWhiteTarget(ModuleDefMD mod, string bridgeDllPath, PatchReport report)
+        private static void PatchResultFix(ModuleDefMD mod, string bridgeDllPath, PatchReport report)
         {
             using (var bridgeMod = ModuleDefMD.Load(File.ReadAllBytes(bridgeDllPath)))
             {
-                var hook = FindType(bridgeMod, "ArgyllSensorBridge.WhiteTarget");
+                var hook = FindType(bridgeMod, "ArgyllSensorBridge.ResultFix");
                 IMethod Hook(string name, int args)
                 {
                     var m = hook.Methods.FirstOrDefault(x => x.Name == name && x.Parameters.Count == args && x.IsStatic && x.IsPublic);
-                    if (m == null) throw new InvalidOperationException($"ArgyllSensorBridge.WhiteTarget.{name} ({args} arguments) not found.");
+                    if (m == null) throw new InvalidOperationException($"ArgyllSensorBridge.ResultFix.{name} ({args} arguments) not found.");
                     return mod.Import(m);
                 }
 
-                var appControl = FindType(mod, "AppCtrl.AppControl");
                 var doCalib = FindType(mod, "AppCtrl.doCalib");
-                var resultCalib = FindType(mod, "AppCtrl.resultCalib");
-                var scorpio = FindMethod(doCalib, "DoCalib_SCORPIO");
+                // AutoCal 14 has both, AutoCal 13 only the second.
+                var routines = doCalib.Methods.Where(m => m.Name == "DoCalib_SCORPIO" || m.Name == "DoCalib_LEO3_LD").ToList();
+                if (routines.Count == 0) throw new InvalidOperationException("Could not find the calibration of the laser models.");
+                foreach (var routine in routines)
+                    PatchCalibrationEnd(routine, Hook("OnCalibrationStart", 1), Hook("OnColorsBackedUp", 0), Hook("OnColorPattern", 0),
+                        Hook("OnFinishing", 1), report);
 
-                // The colour-stage reading: the third of DoCalib_SCORPIO's four getValue calls, after the colour pattern
-                // (showTestPatternCMSControl) and before the colour maths (makeM2Data).
-                scorpio.Body.SimplifyBranches();
-                var instrs = scorpio.Body.Instructions;
-                var reads = FindCallIndices(instrs, "getValue");
-                if (reads.Count != 4)
-                    throw new InvalidOperationException($"Expected 4 meter reads (getValue) in DoCalib_SCORPIO, found {reads.Count}.");
-                var logs = FindCallIndices(instrs, "logCalib_leo3");
-                var gammas = FindCallIndices(instrs, "gammaCalib_leo3");
-                var colourPatterns = FindCallIndices(instrs, "showTestPatternCMSControl");
-                var maths = FindCallIndices(instrs, "makeM2Data");
-                if (logs.Count != 2 || gammas.Count != 1 || colourPatterns.Count == 0 || maths.Count != 1)
-                    throw new InvalidOperationException("DoCalib_SCORPIO does not have the expected log, gamma and colour stages.");
-                if (!(logs[0] < reads[0] && reads[0] < gammas[0] && gammas[0] < reads[1] &&
-                      colourPatterns[0] < reads[2] && reads[2] < maths[0] && maths[0] < logs[1] && logs[1] < reads[3]))
-                    throw new InvalidOperationException("DoCalib_SCORPIO's meter reads are not in the expected order (log, gamma, colour, log).");
-                // Stack-neutral: a static void() call between pushing getValue's arguments and the call itself.
-                instrs.Insert(reads[2], Instruction.Create(OpCodes.Call, Hook("OnColorReading", 0)));
-                instrs.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnCalibrationStart", 0)));
-                scorpio.Body.OptimizeBranches();
-                report.Steps.Add("Patched doCalib.DoCalib_SCORPIO (white target: calibration start and colour-stage reading).");
-
-                var log = FindMethod(appControl, "logCalib_leo3");
+                var log = FindMethod(FindType(mod, "AppCtrl.AppControl"), "logCalib_leo3");
                 log.Body.SimplifyBranches();
-                log.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnLogPattern", 1)));
-                log.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Ldarg_1));
+                log.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnOtherPattern", 0)));
                 log.Body.OptimizeBranches();
-                report.Steps.Add("Patched AppControl.logCalib_leo3 (white target: log sweeps get real readings).");
-
-                var gamma = FindMethod(appControl, "gammaCalib_leo3");
+                var gamma = FindMethod(FindType(mod, "AppCtrl.AppControl"), "gammaCalib_leo3");
                 gamma.Body.SimplifyBranches();
-                gamma.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnGammaPattern", 0)));
+                gamma.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, Hook("OnGammaPattern", 2)));
+                gamma.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Ldarg_2));
+                gamma.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Ldarg_1));
                 gamma.Body.OptimizeBranches();
-                report.Steps.Add("Patched AppControl.gammaCalib_leo3 (white target: gamma stage).");
+                report.Steps.Add("Patched AppControl.gammaCalib_leo3 and logCalib_leo3 (corrections: gamma readings).");
 
-                // Nothing after the calibration window closes is corrected (a stopped run never reaches the result screen).
-                PrependCall(FindMethod(doCalib, "doCalib_FormClosing"), Hook("OnCalibrationEnd", 1));
-                report.Steps.Add("Patched doCalib.doCalib_FormClosing (white target: calibration end).");
+                int aborts = 0;
+                foreach (var method in doCalib.Methods.Where(m => m.HasBody))
+                {
+                    var code = method.Body.Instructions;
+                    var calls = Enumerable.Range(1, Math.Max(0, code.Count - 1)).Where(i =>
+                        code[i].Operand is IMethod called && called.Name == "Abort" &&
+                        code[i - 1].OpCode == OpCodes.Ldfld && code[i - 1].Operand is IField f && f.Name == "calibThread")
+                        .Select(i => code[i]).ToList();
+                    if (calls.Count == 0) continue;
+                    method.Body.SimplifyBranches();
+                    // Stack-neutral: a static void() call between loading the thread and aborting it.
+                    foreach (var call in calls)
+                        InsertBefore(method.Body, call, new[] { Instruction.Create(OpCodes.Call, Hook("BeforeAbort", 0)) }, redirectBranches: false);
+                    method.Body.OptimizeBranches();
+                    aborts += calls.Count;
+                }
+                if (aborts == 0)
+                    throw new InvalidOperationException("Could not locate where doCalib stops the calibration thread.");
+                report.Steps.Add($"Patched doCalib (corrections: put the projector back before stopping, {aborts} places).");
 
-                AppendCallBeforeReturns(FindMethod(resultCalib, "resultCalib_Load"), Hook("OnResultScreen", 1));
-                report.Steps.Add("Patched resultCalib.resultCalib_Load (white target: report where white landed).");
+                // Closing the window or Windows: before AutoCal sends the projector anything itself.
+                var closing = FindMethod(doCalib, "doCalib_FormClosing");
+                closing.Body.SimplifyBranches();
+                closing.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, Hook("BeforeClosing", 0)));
+                closing.Body.OptimizeBranches();
+                report.Steps.Add("Patched doCalib.doCalib_FormClosing (corrections: stop them first).");
 
+                PatchLeaving(mod, Hook("OnLeaving", 0), Hook("OnRestoring", 0), report);
+
+                var reflect = FindMethod(FindType(mod, "AppCtrl.resultCalib"), "saveColor_RtA_LD");
+                reflect.Body.SimplifyBranches();
+                var stores = FindCallIndices(reflect.Body.Instructions, "writeM2ToSPIROM_RtA");
+                if (stores.Count != 1)
+                    throw new InvalidOperationException($"Expected 1 writeM2ToSPIROM_RtA call in saveColor_RtA_LD, found {stores.Count}.");
+                // Stack-neutral: a static void() call between loading AppControl and calling it.
+                InsertBefore(reflect.Body, reflect.Body.Instructions[stores[0]],
+                    new[] { Instruction.Create(OpCodes.Call, Hook("OnReflectColors", 0)) }, redirectBranches: false);
+                reflect.Body.OptimizeBranches();
+                report.Steps.Add("Patched resultCalib.saveColor_RtA_LD (corrections: Reflect to All keeps corrected colors).");
+
+                AppendCallBeforeReturns(FindMethod(FindType(mod, "AppCtrl.resultCalib"), "resultCalib_Load"), Hook("OnResultScreen", 1));
+                report.Steps.Add("Patched resultCalib.resultCalib_Load (corrections: report the result).");
             }
+        }
+
+        /// <summary>
+        /// The six ways out of a calibration without SAVE. AutoCal 14 puts the earlier colors back in each of them, just before
+        /// it turns Dynamic Control on again. There the bridge first makes sure that it has a copy of them. AutoCal 13 doesn't
+        /// put them back, and its unused function for it (resetM2BankLeo3) writes to the wrong addresses, so the bridge does it.
+        /// </summary>
+        private static void PatchLeaving(ModuleDefMD mod, IMethod leaving, IMethod restoring, PatchReport report)
+        {
+            const string Restore = "resetM2BankLeo3";
+            var ways = new[] { "doCalib.showMessage", "doCalib.showErrorMessage", "doCalib.totop_MouseUp",
+                "resultCalib.showMessage", "resultCalib.totop_MouseUp", "resultCalib.formClose" }
+                .Select(w => w.Split('.')).Select(w => FindMethod(FindType(mod, "AppCtrl." + w[0]), w[1])).ToList();
+            int all = mod.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).Sum(m => FindCallIndices(m.Body.Instructions, Restore).Count);
+            bool own = all > 0;
+            if (own && (all != ways.Count || ways.Any(m => FindCallIndices(m.Body.Instructions, Restore).Count != 1)))
+                throw new InvalidOperationException("AutoCal puts the earlier colors back in other places than expected.");
+            foreach (var method in ways)
+            {
+                method.Body.SimplifyBranches();
+                var calls = FindCallIndices(method.Body.Instructions, own ? Restore : "setDynamic_OFF");
+                if (calls.Count != 1)
+                    throw new InvalidOperationException($"Expected 1 setDynamic_OFF call in {method.Name}, found {calls.Count}.");
+                // Stack-neutral: a static void() call between pushing the arguments and the call itself.
+                InsertBefore(method.Body, method.Body.Instructions[calls[0]],
+                    new[] { Instruction.Create(OpCodes.Call, own ? restoring : leaving) }, redirectBranches: false);
+                method.Body.OptimizeBranches();
+            }
+            report.Steps.Add(own
+                ? "Patched doCalib and resultCalib (corrections: AutoCal only puts back earlier colors it has a copy of, 6 places)."
+                : "Patched doCalib and resultCalib (corrections: leaving without SAVE brings the earlier colors back, 6 places).");
+        }
+
+        /// <summary>
+        /// One of doCalib's calibration routines: tells the bridge when it starts, when AutoCal has backed up the stored colors
+        /// (before it first sets the laser itself), before each reading of the color stage, and when it is through, just before
+        /// "finish time" goes in the log. DoCalib_LEO3_LD switches Low Latency and Clear Motion Drive off for the calibration
+        /// and on again right before that. There the end is before it does, so that they stay off for the corrections too.
+        /// Checks that its stages are where they are expected.
+        /// </summary>
+        private static void PatchCalibrationEnd(MethodDef routine, IMethod start, IMethod backedUp, IMethod color, IMethod finishing, PatchReport report)
+        {
+            var name = routine.Name.String;
+            routine.Body.SimplifyBranches();
+            var instrs = routine.Body.Instructions;
+            var finish = instrs.Where(i => i.OpCode == OpCodes.Ldstr && i.Operand is string s && s.Contains("finish time")).ToList();
+            if (finish.Count != 1)
+                throw new InvalidOperationException($"Expected 1 finish time message in {name}, found {finish.Count}.");
+            int at = instrs.IndexOf(finish[0]);
+            var logs = FindCallIndices(instrs, "logCalib_leo3");
+            if (logs.Concat(FindCallIndices(instrs, "setDynamic_OFF")).Any(i => i > at))
+                throw new InvalidOperationException(name + " still measures after its finish time message.");
+            var reads = FindCallIndices(instrs, "getValue");
+            var gammas = FindCallIndices(instrs, "gammaCalib_leo3");
+            // AutoCal 14 shows the color patterns with the first, AutoCal 13 with the second.
+            var colors = FindCallIndices(instrs, "showTestPatternCMSControl").Concat(FindCallIndices(instrs, "colorCalib_Leo3")).OrderBy(i => i).ToList();
+            var maths = FindCallIndices(instrs, "makeM2Data");
+            // One reading each for the log, gamma, color (a second one is Calibrator Mode's, NZ800/NZ900) and the log again.
+            if (logs.Count != 2 || gammas.Count != 1 || colors.Count == 0 || maths.Count < 1 || maths.Count > 2 || reads.Count != maths.Count + 3)
+                throw new InvalidOperationException(name + " does not have the expected log, gamma and color stages.");
+            var colorReads = reads.Skip(2).Take(maths.Count).ToList();
+            if (!(logs[0] < reads[0] && reads[0] < gammas[0] && gammas[0] < reads[1] && reads[1] < colors[0] && colors[0] < colorReads[0] &&
+                  colorReads.Zip(maths, (r, m) => r < m).All(ok => ok) && maths.Zip(colorReads.Skip(1), (m, r) => m < r).All(ok => ok) &&
+                  maths.Last() < logs[1] && logs[1] < reads.Last()))
+                throw new InvalidOperationException(name + "'s meter reads are not in the expected order (log, gamma, color, log).");
+            var reading = colorReads.Select(i => instrs[i]).ToList();
+            var backups = FindCallIndices(instrs, "backupM2BankLeo3");
+            var lasers = FindCallIndices(instrs, "setForceAllLDCurrent");
+            if (backups.Count != 1 || lasers.Count != 1 || !(reads[1] < backups[0] && backups[0] < lasers[0] && lasers[0] < colors[0]))
+                throw new InvalidOperationException(name + " doesn't back up the stored colors where expected.");
+            var laser = instrs[lasers[0]];
+            var end = finish[0];
+            var latency = FindCallIndices(instrs, "setLowLatencyStatus");
+            if (latency.Count > 0)
+            {
+                // "if (cmd_status_before > 0)", after Dynamic Control is back.
+                var dynamic = FindCallIndices(instrs, "setDynamic_OFF").Last();
+                var status = Enumerable.Range(dynamic, at - dynamic).Where(i => instrs[i].OpCode == OpCodes.Ldfld &&
+                    instrs[i].Operand is IField f && f.Name == "cmd_status_before").ToList();
+                if (latency.Count != 2 || status.Count == 0 || !(status[0] < latency[1] && latency[1] < at) ||
+                    instrs[status[0] - 1].OpCode != OpCodes.Ldarg_0 || instrs[status[0] - 2].OpCode != OpCodes.Pop)
+                    throw new InvalidOperationException(name + " doesn't put Low Latency back where expected.");
+                end = instrs[status[0] - 1];
+            }
+            InsertBefore(routine.Body, end, new[]
+            {
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Call, finishing)
+            }, redirectBranches: true);
+            // Stack-neutral: a static void() call between pushing getValue's arguments and the call itself.
+            InsertBefore(routine.Body, laser, new[] { Instruction.Create(OpCodes.Call, backedUp) }, redirectBranches: false);
+            foreach (var read in reading)
+                InsertBefore(routine.Body, read, new[] { Instruction.Create(OpCodes.Call, color) }, redirectBranches: false);
+            instrs.Insert(0, Instruction.Create(OpCodes.Call, start));
+            instrs.Insert(0, Instruction.Create(OpCodes.Ldarg_0));
+            routine.Body.OptimizeBranches();
+            report.Steps.Add($"Patched doCalib.{name} (corrections: extra steps at the end).");
         }
 
         /// <summary>
@@ -881,8 +994,8 @@ namespace JvcAutoCalBettererPatch
 
         /// <summary>
         /// Shows the window-size selector, defaulting to 10%, in every calibration mode on the NZ500/NZ700 (AutoCal's
-        /// b_scorpio_H/L flags). Stock AutoCal shows it only in Color mode; the condition becomes "Color mode, or an
-        /// NZ500/NZ700", so other projectors in the same branch (NZ800/NZ900 and the rest) keep AutoCal's own choice.
+        /// b_scorpio_H/L flags) and the NZ800/NZ900 (b_leo4_flag). Stock AutoCal shows it only in Calibrator Mode, or with
+        /// neither Gamma nor Color picked. On the NZ800/NZ900 it already sets and clears the window around every stage.
         /// </summary>
         private static void UnlockAllModesInSetItemLoad(MethodDef setItemLoad)
         {
@@ -894,6 +1007,8 @@ namespace JvcAutoCalBettererPatch
                 ?? throw new InvalidOperationException("Could not locate AppControl.b_scorpio_H_flag.");
             var scorpioL = appControl.FindField("b_scorpio_L_flag")
                 ?? throw new InvalidOperationException("Could not locate AppControl.b_scorpio_L_flag.");
+            var leo4 = appControl.FindField("b_leo4_flag")
+                ?? throw new InvalidOperationException("Could not locate AppControl.b_leo4_flag.");
 
             int colorCalibIdx = -1;
             for (int i = 0; i < instrs.Count; i++)
@@ -917,6 +1032,8 @@ namespace JvcAutoCalBettererPatch
                         Instruction.Create(OpCodes.Ldsfld, scorpioH),
                         Instruction.Create(OpCodes.Or),
                         Instruction.Create(OpCodes.Ldsfld, scorpioL),
+                        Instruction.Create(OpCodes.Or),
+                        Instruction.Create(OpCodes.Ldsfld, leo4),
                         Instruction.Create(OpCodes.Or)
                     }, redirectBranches: false);
                     patched = true;

@@ -57,6 +57,14 @@ namespace ArgyllSensorBridge
                 _open.Remove(prompt);
         }
 
+        /// <summary>Closes the ones that are open now; later ones still open. Doesn't wait, so it's safe from any thread.</summary>
+        internal void Dismiss()
+        {
+            lock (_open)
+                foreach (var prompt in _open)
+                    prompt.Close();
+        }
+
         /// <summary>Doesn't wait for them to close, so it's safe from any thread.</summary>
         public void Close()
         {
@@ -77,6 +85,18 @@ namespace ArgyllSensorBridge
     /// </summary>
     public static class Prompt
     {
+        /// <summary>Runs <paramref name="show"/> once <paramref name="form"/> is on screen. Call it on the form's thread, before it shows.</summary>
+        internal static void WhenShown(Form form, Action show)
+        {
+            EventHandler shown = null;
+            shown = (s, e) =>
+            {
+                form.Shown -= shown;
+                form.BeginInvoke((Action)(() => { if (!form.IsDisposed) show(); }));
+            };
+            form.Shown += shown;
+        }
+
         /// <summary>
         /// Shows the dialog and returns the index of the button clicked, or -1 if it was closed. With no owner (AutoCal's
         /// measuring thread has no window) it's shown on top of every window: on this thread if it's one that runs
