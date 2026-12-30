@@ -601,6 +601,19 @@ Measured afterward over HDMI at LD Power 100, average dE ITP. SDR about 20 minut
 - P3 red, green, cyan and magenta at 100% and green at 75% are outside the projector's own colors (red 0.671, 0.328, green 0.307, 0.680), so they aren't in the averages.
 - A first set of readings was thrown out. LD Power is kept per picture mode, so going to HDR and back moved the laser from 100 to 46 and up again, and two minutes later dark blue read 16% too bright.
 
+## Safety review of v1.2.0, and four fixes (Dec 30)
+
+An independent review of the released files for every NZ model and the NP5: JVC's own patched code against a simulated projector, about 8,000 runs. Nothing in v1.2.0 can damage a projector. The NP5 gets no corrections and no laser commands. Four small problems, fixed since, each shown with v1.2.0 first:
+
+1. **Closing the window during a calibration** (Alt+F4, Windows shutting down). AutoCal ends the calibration at once here, without waiting like Stop does, so a color matrix could be stored only partly. In AutoCal 14 it also sends the full-screen window first, in between. Now it waits for the write like Stop, ends the calibration, and only then takes the window down. Test: closed while a matrix was being stored in 12 parts. Before: cut off at part 2 on AutoCal 13 and 14. Now: stored completely, and nothing sent in between.
+2. **An update from v1.1 that can't replace the exe** left v1.1's exe with the new DLL, and AutoCal 14 crashed at the start of a calibration. JVC's own files now go back before the DLL is replaced. Test: update with the exe, then the sensor DLL, held open by another program. AutoCal still loads every method, and patching again works.
+3. **No answer while the picture is put back.** After three tries AutoCal goes on as if it had worked, and its switch back to normal mode hides that. The patch now checks each window register, the pattern switch and Dynamic Control right after sending them. Test: projector goes silent at random moments. Before: no repair note in about 28% of the runs. Now: always one. A projector that answers but refuses a command has nothing to put back and gets no note. The repair after a crash checks the same way, so it doesn't say that everything is back while a window is still up. The "full screen" window can't reach an NP5 anymore.
+4. **An AutoCal 13 `.exe.config` cut off by a power cut** counts as damaged now, so patching and Restore replace it. One that was edited by hand is still left alone.
+
+The reviewer tested these fixes as well, and found the last two points of 3 in a first version of them. Nothing hangs when the window closes: normal end, never started, already ended, or in the middle of a calibration.
+
+Not run on a real projector. The commands are the same as before; the pattern switch (register 1920) is sent once more at the end.
+
 ## Not tested yet
 
 - SAVE on any other model. A review ran AutoCal's own SAVE code on simulated flash: 48 cases on AutoCal 13 and 64 on 14, all right.

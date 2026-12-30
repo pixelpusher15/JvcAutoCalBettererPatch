@@ -90,12 +90,21 @@ namespace AutoCalWindowMask
             }
         }
 
-        /// <summary>Returns to a full-screen pattern. Called after each measurement loop and when the screens close.</summary>
+        /// <summary>The projector may be showing a window, or half of one.</summary>
+        public static bool IsOn
+        {
+            get { return _windowOn; }
+        }
+
+        /// <summary>
+        /// Returns to a full-screen pattern. Called after each measurement loop and when the screens close. Not on another
+        /// model: the window is then still up on the one before it, which lost its connection.
+        /// </summary>
         public static void Clear(object owner)
         {
             try
             {
-                if (owner == null)
+                if (owner == null || !IsSupportedProjector(owner))
                     return;
 
                 lock (Sync)
@@ -148,10 +157,22 @@ namespace AutoCalWindowMask
             var state = mainCtrl.GetType().GetField("process_type", AnyMember);
             if (state != null)
                 state.SetValue(mainCtrl, Enum.ToObject(state.FieldType, 0));
+            // After three tries without an answer AutoCal goes on as if it had worked, and only this one tells. The switch
+            // back to its normal mode, which setDDRegister_leo3 does at the end, hides that, so it is done here.
+            var error = mainCtrl.GetType().GetField("error_code", AnyMember);
+            var normalMode = mainCtrl.GetType().GetMethod("setToCEDIA", AnyMember, null, Type.EmptyTypes, null);
+            bool check = error != null && normalMode != null;
             for (int i = 0; i < values.Length; i++)
             {
-                setRegister.Invoke(mainCtrl, new object[] { (byte)0, FirstRegister + i, values[i], true });
+                setRegister.Invoke(mainCtrl, new object[] { (byte)0, FirstRegister + i, values[i], !check });
+                // SUCCESS, or GET_ERRORCODE: the projector answered but refuses it, so it shows no window either.
+                int code = check ? Convert.ToInt32(error.GetValue(mainCtrl)) : 0;
+                bool taken = code == 0 || code == 4;
+                if (check)
+                    normalMode.Invoke(mainCtrl, null);
                 if (state != null && Convert.ToInt32(state.GetValue(mainCtrl)) != 0)
+                    return false;
+                if (!taken)
                     return false;
             }
 

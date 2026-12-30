@@ -1907,6 +1907,8 @@ namespace ArgyllSensorBridge
             private readonly object _ctrl;
             private readonly Type _type;
             private bool _pattern, _dynamicOff;
+            /// <summary>AutoCal 14's own window is up.</summary>
+            private bool _window;
             /// <summary>The level on screen, or null when it isn't known.</summary>
             private int[] _shown;
 
@@ -1945,6 +1947,21 @@ namespace ArgyllSensorBridge
                 throw new InvalidOperationException("the projector didn't answer");
             }
 
+            /// <summary>
+            /// The projector answered the last command. One that it refuses has changed nothing, so there is nothing to put back
+            /// and trying again later wouldn't help. After three tries without an answer AutoCal goes on as if it had worked,
+            /// so <see cref="CheckAnswer"/> doesn't see that. Only right after a command that sets something.
+            /// </summary>
+            private void CheckTaken(string what)
+            {
+                var code = _type.GetField("error_code", Flags)?.GetValue(_ctrl);
+                if (code == null) return;
+                var number = Convert.ToInt32(code);
+                if (number == 0 || number == 4) return; // ErrorCode.SUCCESS and GET_ERRORCODE
+                ArgyllBridge.Log("Corrections: the projector didn't confirm: " + what + " (" + code + ").");
+                throw new InvalidOperationException("the projector didn't answer");
+            }
+
             private object Call(string name) => Call(name, Type.EmptyTypes);
 
             private FieldInfo Field(string name) => _type.GetField(name, Flags)
@@ -1971,7 +1988,10 @@ namespace ArgyllSensorBridge
                 // The window size picked on the sensor screen: 0 is the full screen.
                 var size = _type.GetField("color_calman_type", Flags)?.GetValue(_ctrl);
                 if (size != null && Convert.ToInt32(size) != 0)
+                {
+                    _window = true;
                     Call("setTestPatternMask", new[] { size.GetType() }, size);
+                }
                 if (!HasWindows) AddedWindow("Apply");
                 ArgyllBridge.Log("Corrections: measuring with " + (HasWindows ? "window type " + (size == null ? "full" : Convert.ToInt32(size).ToString(CultureInfo.InvariantCulture))
                     : AddedWindow("get_Percent") is int percent ? "a " + percent + "% window" : "a full screen") + ".");
@@ -2022,8 +2042,25 @@ namespace ArgyllSensorBridge
                 _shown = (int[])rgb.Clone();
             }
 
-            private void WriteRegister(int address, byte value) =>
-                Call("setDDRegister_leo3", new[] { typeof(byte), typeof(int), typeof(byte), typeof(bool) }, (byte)0, address, value, true);
+            private void WriteRegister(int address, byte value, bool leaveMode = true) =>
+                Call("setDDRegister_leo3", new[] { typeof(byte), typeof(int), typeof(byte), typeof(bool) }, (byte)0, address, value, leaveMode);
+
+            /// <summary>
+            /// The same commands in the same order, but fails when the projector didn't confirm it. AutoCal's switch back to
+            /// its normal mode afterward counts as a success of its own and hides that, so it is done here.
+            /// </summary>
+            private void WriteConfirmed(int address, byte value, string what)
+            {
+                try
+                {
+                    WriteRegister(address, value, false);
+                    CheckTaken(what);
+                }
+                finally
+                {
+                    Call("setToCEDIA");
+                }
+            }
 
             /// <summary>
             /// Red, green and blue drive in white, the strongest as 1, from the matrices in use. AutoCal scales them that way.
@@ -2039,16 +2076,40 @@ namespace ArgyllSensorBridge
                 return drive.Select(d => d / most).ToArray();
             }
 
+            /// <summary>Registers 304-311 for a full screen, as clrTestPatternMask writes them.</summary>
+            private static readonly byte[] FullScreen = { 0, 0, 15, 255, 0, 0, 8, 111 };
+
+            private void TakeWindowDown()
+            {
+                if (!HasWindows)
+                {
+                    AddedWindow("Clear");
+                    if (AddedWindow("get_IsOn") is bool on && on)
+                        throw new InvalidOperationException("the projector didn't answer");
+                }
+                else if (_window)
+                {
+                    // The same as clrTestPatternMask, but that one doesn't say when one of them got lost.
+                    for (int i = 0; i < FullScreen.Length; i++)
+                        WriteConfirmed(304 + i, FullScreen[i], "full screen");
+                    Thread.Sleep(200);
+                    _window = false;
+                }
+                else
+                    Call("clrTestPatternMask");
+            }
+
             /// <returns>False when the picture couldn't be put back.</returns>
             public bool HidePattern()
             {
                 if (_pattern)
                     Retry("take the test pattern down", () =>
                     {
-                        if (HasWindows) Call("clrTestPatternMask");
-                        else AddedWindow("Clear");
+                        TakeWindowDown();
                         Call("setTestPattern_leo3", new[] { typeof(int), typeof(byte) }, 0, (byte)0);
                         Call("setSaxPattern_leo3", new[] { typeof(int), typeof(bool) }, 0, false);
+                        // The pattern's switch once more: setTestPattern_leo3 doesn't say when it got lost.
+                        WriteConfirmed(1920, 0, "test pattern off");
                         _pattern = false;
                     });
                 // AutoCal forgets what it was at with the first try, answered or not.
@@ -2059,6 +2120,8 @@ namespace ArgyllSensorBridge
                     {
                         status?.SetValue(_ctrl, before);
                         Call("setDynamic_OFF", new[] { typeof(bool) }, false);
+                        // It sends nothing when Dynamic Control wasn't on before.
+                        if (before != null && Convert.ToInt32(before) > 0) CheckTaken("Dynamic Control");
                         _dynamicOff = false;
                     });
                 return !_pattern && !_dynamicOff;
@@ -2180,11 +2243,11 @@ namespace ArgyllSensorBridge
                 if (_type.GetMethod("showTestPatternCMSControl", Flags) != null && !Retry("take the color patch down", () =>
                     {
                         Call("setToCompatible");
-                        WriteRegister(211, 0);
-                        Call("setToCEDIA");
+                        WriteConfirmed(211, 0, "color patch off");
                     }))
                     throw new InvalidOperationException("the picture couldn't be put back");
                 _pattern = true;
+                _window = true; // Nobody knows, so make sure that every part of it is gone.
                 if (!HidePattern()) throw new InvalidOperationException("the picture couldn't be put back");
                 if (done.Settings && !PutLowLatencyBack(note.MotionDrive, note.LowLatency)) throw new InvalidOperationException("Low Latency couldn't be put back");
                 // A calibration that starts now goes by what AutoCal has read, and has to switch it off again.
