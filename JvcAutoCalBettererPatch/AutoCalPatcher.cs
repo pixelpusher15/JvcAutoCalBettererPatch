@@ -315,13 +315,17 @@ namespace JvcAutoCalBettererPatch
                 // 5. Commit all staged files. Each step leaves AutoCal runnable if a later one fails:
                 //    - switching to .NET 4 goes first, because JVC's exe runs fine on .NET 4 but a bridge-patched
                 //      exe cannot start its meter screen on .NET 3.5;
-                //    - switching back to .NET 3.5 goes last, after the exe no longer needs the bridge.
+                //    - switching back to .NET 3.5 goes last, after the exe no longer needs the bridge;
+                //    - JVC's own files go back before the DLLs are replaced: an exe patched by an earlier version calls
+                //      things in its DLL that this one no longer has.
                 if (managesConfig && options.EnableArgyllCms)
                 {
                     WriteConfig(configPath, Net4Config);
                     report.Steps.Add("Set " + t.ConfigName + " to start AutoCal 13 on .NET 4, which the ArgyllCMS bridge needs.");
                 }
 
+                PutBackPristine(exeOrig, exePath, t.PristineExeSha256);
+                PutBackPristine(sensorOrig, sensorPath, t.PristineSensorSha256);
                 if (options.EnableArgyllCms)
                     InstallDll(bridgeSrc, bridgeDst, BridgeDllName, report);
                 if (needsMaskDll)
@@ -375,6 +379,12 @@ namespace JvcAutoCalBettererPatch
             }
         }
 
+        private static void PutBackPristine(string backup, string path, string sha256)
+        {
+            if (!File.Exists(path) || !HasSha256(path, sha256))
+                File.Copy(backup, path, overwrite: true);
+        }
+
         private static void InstallDll(string src, string dst, string name, PatchReport report)
         {
             if (string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
@@ -424,7 +434,7 @@ namespace JvcAutoCalBettererPatch
         /// </summary>
         private static void CheckConfigCanBeSwitched(string path, AutoCalTarget t)
         {
-            if (!File.Exists(path) || HasSha256(path, t.PristineConfigSha256) || IsOurConfig(path))
+            if (!File.Exists(path) || HasSha256(path, t.PristineConfigSha256) || IsOurConfig(path) || IsDamagedConfig(path))
                 return;
             throw new InvalidOperationException(
                 t.ConfigName + " has been changed by something other than this patcher, so it was not replaced. " +
@@ -438,6 +448,22 @@ namespace JvcAutoCalBettererPatch
             // window's status refresh, where an exception would crash the patcher.
             try { return File.Exists(path) && File.ReadAllText(path) == Net4Config; }
             catch { return false; }
+        }
+
+        /// <summary>
+        /// Not readable as XML: cut off or emptied, by a power cut while it was written, say. AutoCal can't start with one
+        /// like that, so nobody edited it to be so.
+        /// </summary>
+        private static bool IsDamagedConfig(string path)
+        {
+            try
+            {
+                using (var reader = System.Xml.XmlReader.Create(path, new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Ignore }))
+                    while (reader.Read()) { }
+                return false;
+            }
+            catch (System.Xml.XmlException) { return true; }
+            catch { return false; } // Locked or no permission says nothing about what is in it.
         }
 
         /// <summary>
@@ -462,12 +488,12 @@ namespace JvcAutoCalBettererPatch
         }
 
         /// <summary>
-        /// Puts JVC's .exe.config back when it is this patcher's .NET 4 one, or missing. A hand-edited config
+        /// Puts JVC's .exe.config back when it is this patcher's .NET 4 one, damaged or missing. A hand-edited config
         /// is left alone. Returns true when it wrote the file.
         /// </summary>
         private static bool PutBackOriginalConfig(string path, AutoCalTarget t)
         {
-            if (File.Exists(path) && !IsOurConfig(path))
+            if (File.Exists(path) && !IsOurConfig(path) && !IsDamagedConfig(path))
                 return false;
             WriteConfig(path, t.PristineConfigText);
             return true;
@@ -553,6 +579,8 @@ namespace JvcAutoCalBettererPatch
                     PatchDoCalibScorpio(doCalibScorpio, mainCtrlField, calmanTypeField, setMaskMethod, clrMaskMethod, report);
                 }
 
+                PatchClosing(mod, report);
+
                 if (options.EnableArgyllCms)
                 {
                     var selectItem = FindType(mod, "AppCtrl.SelectItem");
@@ -582,6 +610,8 @@ namespace JvcAutoCalBettererPatch
             var bytes = File.ReadAllBytes(sourceOrigPath);
             using (var mod = ModuleDefMD.Load(bytes, modCtx))
             {
+                PatchClosing(mod, report);
+
                 if (options.EnableScorpioWindows)
                 {
                     using (var maskMod = ModuleDefMD.Load(File.ReadAllBytes(maskDllPath)))
@@ -637,6 +667,141 @@ namespace JvcAutoCalBettererPatch
 
                 mod.Write(destTempPath);
             }
+        }
+
+        /// <summary>
+        /// Closing the calibration window (Alt+F4, or Windows shutting down) ends the calibration the way AutoCal's own Stop
+        /// does: it waits while a color matrix or gamma table is being written. AutoCal doesn't wait here, and AutoCal 14
+        /// even sends the command for a full-screen pattern first, while the calibration may be in the middle of storing a
+        /// matrix. That now comes last, once the calibration has ended and its last answer is in.
+        /// </summary>
+        private static void PatchClosing(ModuleDefMD mod, PatchReport report)
+        {
+            var doCalib = FindType(mod, "AppCtrl.doCalib");
+            var appControl = FindType(mod, "AppCtrl.AppControl");
+            var method = FindMethod(doCalib, "doCalib_FormClosing");
+            var body = method.Body;
+            var sync = FindField(doCalib, "syncObject");
+            var thread = FindField(doCalib, "calibThread");
+            if (body.HasExceptionHandlers)
+                throw new InvalidOperationException("doCalib.doCalib_FormClosing has exception handlers; expected none.");
+            body.SimplifyBranches();
+            var code = body.Instructions;
+
+            // Program.mainCtrl.clrTestPatternMask(), AutoCal 14 only.
+            Instruction[] fullScreen = null;
+            var clears = FindCallIndices(code, "clrTestPatternMask");
+            if (clears.Count > 1 || clears.Count == 1 && !(clears[0] == 2 && code[0].OpCode == OpCodes.Nop && code[1].OpCode == OpCodes.Ldsfld))
+                throw new InvalidOperationException("doCalib.doCalib_FormClosing doesn't start the expected way.");
+            if (clears.Count == 1)
+            {
+                fullScreen = new[] { code[1], code[2] };
+                code.RemoveAt(2);
+                code.RemoveAt(1);
+            }
+
+            var aborts = Enumerable.Range(2, Math.Max(0, code.Count - 2)).Where(i =>
+                code[i].Operand is IMethod called && called.Name == "Abort" && code[i - 2].OpCode == OpCodes.Ldarg_0 &&
+                code[i - 1].OpCode == OpCodes.Ldfld && code[i - 1].Operand is IField f && f.Name == "calibThread").ToList();
+            if (aborts.Count != 1)
+                throw new InvalidOperationException($"Expected 1 stop of the calibration thread in doCalib.doCalib_FormClosing, found {aborts.Count}.");
+            var first = code[aborts[0] - 2];
+            var abort = code[aborts[0]];
+            var next = code[aborts[0] + 1];
+
+            var types = mod.CorLibTypes;
+            var monitor = types.GetTypeRef("System.Threading", "Monitor");
+            var threads = types.GetTypeRef("System.Threading", "Thread");
+            var enter = new MemberRefUser(mod, "Enter", MethodSig.CreateStatic(types.Void, types.Object), monitor);
+            var exit = new MemberRefUser(mod, "Exit", MethodSig.CreateStatic(types.Void, types.Object), monitor);
+            var alive = new MemberRefUser(mod, "get_IsAlive", MethodSig.CreateInstance(types.Boolean), threads);
+            var join = new MemberRefUser(mod, "Join", MethodSig.CreateInstance(types.Boolean, types.Int32), threads);
+
+            // lock (syncObject) { calibThread.Abort(); }  if (calibThread.IsAlive) calibThread.Join(3000);
+            InsertBefore(body, first, new[]
+            {
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, sync),
+                Instruction.Create(OpCodes.Call, enter)
+            }, redirectBranches: true);
+            var afterLock = Instruction.Create(OpCodes.Ldarg_0);
+            var release = Instruction.Create(OpCodes.Ldarg_0);
+            InsertBefore(body, next, new[]
+            {
+                Instruction.Create(OpCodes.Leave, afterLock),
+                release,
+                Instruction.Create(OpCodes.Ldfld, sync),
+                Instruction.Create(OpCodes.Call, exit),
+                Instruction.Create(OpCodes.Endfinally),
+                afterLock,
+                Instruction.Create(OpCodes.Ldfld, thread),
+                Instruction.Create(OpCodes.Callvirt, alive),
+                Instruction.Create(OpCodes.Brfalse, next),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldfld, thread),
+                Instruction.Create(OpCodes.Ldc_I4, 3000),
+                Instruction.Create(OpCodes.Callvirt, join),
+                Instruction.Create(OpCodes.Pop)
+            }, redirectBranches: false);
+            body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+            {
+                TryStart = first,
+                TryEnd = release,
+                HandlerStart = release,
+                HandlerEnd = afterLock
+            });
+
+            if (fullScreen != null)
+            {
+                var wait = AddWaitForReply(mod, appControl);
+                foreach (var ret in code.Where(i => i.OpCode == OpCodes.Ret).ToList())
+                    InsertBefore(body, ret, new[]
+                    {
+                        Instruction.Create(OpCodes.Call, wait),
+                        Instruction.Create(fullScreen[0].OpCode, (IField)fullScreen[0].Operand),
+                        Instruction.Create(fullScreen[1].OpCode, (IMethod)fullScreen[1].Operand)
+                    }, redirectBranches: true);
+            }
+            body.MaxStack = Math.Max(body.MaxStack, (ushort)8);
+            body.OptimizeBranches();
+            report.Steps.Add("Patched doCalib.doCalib_FormClosing (closing the window waits like Stop does).");
+        }
+
+        /// <summary>
+        /// Adds AppControl.waitForReply: the calibration may have ended between a command and its answer, and a command sent
+        /// before that answer is in can be lost. for (int i = 0; i &lt; 100 &amp;&amp; rcv_flag; i++) Thread.Sleep(20);
+        /// </summary>
+        private static MethodDef AddWaitForReply(ModuleDefMD mod, TypeDef appControl)
+        {
+            var flag = FindField(appControl, "rcv_flag");
+            if (!flag.IsStatic) throw new InvalidOperationException("AppControl.rcv_flag isn't static.");
+            var types = mod.CorLibTypes;
+            var sleep = new MemberRefUser(mod, "Sleep", MethodSig.CreateStatic(types.Void, types.Int32), types.GetTypeRef("System.Threading", "Thread"));
+            var method = new MethodDefUser("waitForReply", MethodSig.CreateStatic(types.Void),
+                MethodImplAttributes.IL | MethodImplAttributes.Managed,
+                MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig);
+            var body = method.Body = new CilBody { InitLocals = true, MaxStack = 8 };
+            var count = body.Variables.Add(new Local(types.Int32));
+            var done = Instruction.Create(OpCodes.Ret);
+            var test = Instruction.Create(OpCodes.Ldloc, count);
+            foreach (var i in new[]
+            {
+                test,
+                Instruction.Create(OpCodes.Ldc_I4, 100),
+                Instruction.Create(OpCodes.Bge, done),
+                Instruction.Create(OpCodes.Ldsfld, flag),
+                Instruction.Create(OpCodes.Brfalse, done),
+                Instruction.Create(OpCodes.Ldc_I4, 20),
+                Instruction.Create(OpCodes.Call, sleep),
+                Instruction.Create(OpCodes.Ldloc, count),
+                Instruction.Create(OpCodes.Ldc_I4_1),
+                Instruction.Create(OpCodes.Add),
+                Instruction.Create(OpCodes.Stloc, count),
+                Instruction.Create(OpCodes.Br, test),
+                done
+            }) body.Instructions.Add(i);
+            appControl.Methods.Add(method);
+            return method;
         }
 
         /// <summary>
@@ -927,8 +1092,9 @@ namespace JvcAutoCalBettererPatch
         /// <summary>Puts "callee(this)" before every ret of a void instance method with no exception handlers.</summary>
         private static void AppendCallBeforeReturns(MethodDef method, IMethod callee)
         {
-            if (method.Body.HasExceptionHandlers)
-                throw new InvalidOperationException(method.FullName + " has exception handlers; expected none.");
+            // A ret can't be inside a try or a finally, so one with handlers is fine as long as none ends at it.
+            if (method.Body.ExceptionHandlers.Any(h => h.HandlerEnd == null || h.HandlerEnd.OpCode == OpCodes.Ret))
+                throw new InvalidOperationException(method.FullName + " ends in an exception handler; expected none.");
             method.Body.SimplifyBranches();
             var rets = method.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
             if (rets.Count == 0)
