@@ -647,8 +647,8 @@ namespace ArgyllSensorBridge
             var about = new Label
             {
                 Text = "AutoCal doesn't check its finished result against the targets. These steps measure it, correct " +
-                       "what's off, and measure again. For NZ projectors, SDR only, and only tested on the NZ500 so far. " +
-                       "To correct colors, calibrate with Color Profile BT.709 and Color Temp 6500K.",
+                       "what's off, and measure again. For NZ projectors, only tested on the NZ500 so far. Calibrate in SDR; HDR uses " +
+                       "the same result. To correct colors, use Color Profile BT.709 and Color Temp 6500K.",
                 AutoSize = true,
                 MaximumSize = new Size(LabelWidth + FieldWidth + SideWidth, 0),
                 ForeColor = Color.DimGray,
@@ -684,7 +684,8 @@ namespace ArgyllSensorBridge
             AddRow(grid, "White", BuildWhitePicker());
             _chkGreyFix = NewCheck("Correct greys from 1% to 90% (adds about 6 minutes)");
             new ToolTip().SetToolTip(_chkGreyFix, "Runs after a calibration that includes Gamma. Works in Ambient too. 100% white isn't changed.\n" +
-                "The projector has one gamma curve for every laser level, so calibrate at the LD Power you watch at.\n" +
+                "AutoCal sets the greys for the LD Power you have on when you start, and the projector has one gamma curve\n" +
+                "for every laser level. So calibrate at the LD Power you watch at.\n" +
                 "With Correct every laser level on, the lower levels get better greys, and that LD Power somewhat worse ones.");
             AddRow(grid, "Greys", _chkGreyFix);
             return box;

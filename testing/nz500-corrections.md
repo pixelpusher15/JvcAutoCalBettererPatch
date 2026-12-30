@@ -587,7 +587,8 @@ Readings, log and script: `nz500-corrections-work/run1229-shared`.
 - The unlock code box (from v1.1.1, now in 1.2 as well) with a real locked meter. Its 36 tests pass with a simulated one.
 - Stop during the second store of the colors on the real projector (only read through).
 - Apertures other than 0 since the color step changed. AutoCal's built-in factor for -8 is off by itself.
-- The filter, other picture modes, HDR, the NZ700, and every other model.
+- The filter, other picture modes, the NZ700, and every other model.
+- HDR. It uses the same tables and colors as SDR, so the corrections should carry over. Near black could be too dark there: that part was only measured at gamma 2.4 in SDR.
 - Whether Dynamic Control uses the lowest laser level, and colors while it dims the laser.
 - Ambient with the grey correction on the real meter.
 - The straight-line decoding near black at gammas other than 2.4.
